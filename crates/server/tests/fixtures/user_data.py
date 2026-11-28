@@ -159,9 +159,16 @@ def run(root):
         for stranger in [admin,bob]:req("GET",loc,stranger,status=404)
         req("PUT",pref,bob,approval,204)
         assert prepare(bob,marker,None)["missing"]==[0]
+        # Simulate other admitted uploads occupying the remaining global reservation.
+        # A byte-identical snapshot needs zero new bytes and must still succeed.
+        db.execute("update save_uploads set reserved=? where result is null",(4*1024**3-len(marker),))
+        db.commit()
+        prepare(a,b"new bytes beyond quota",first,status=507)
         unchanged=prepare(a,marker,first)
         assert db.execute("select count(*) from save_blobs where digest=?",(hashlib.sha256(b"abandoned-body").hexdigest(),)).fetchone()==(0,)
         assert unchanged["missing"]==[] and commit(a,unchanged["uploadId"],200)["revisionId"]==first
+        db.execute("update save_uploads set reserved=? where result is null",(len(marker),))
+        db.commit()
         jobs=[]
         for actor,payload in [(a,b"device A"),(a2,b"device B")]:
             u=prepare(actor,payload,first)["uploadId"];put(actor,u,payload);jobs.append((actor,u))
@@ -252,6 +259,24 @@ def run(root):
         req("DELETE",endpoint+"/data",a,{"expectedHead":current,"confirmGroup":"progress"},204)
         assert req("GET",endpoint+"/head",a)[0]=={"head":None}
         req("GET",loc,a,status=404)
+        plans=req("GET",discovery,a)[0]["groups"]
+        req("PUT",pref,a,{**approval,"scopeDigest":plans[0]["scopeDigest"]},204)
+        def publish(payload,parent,status=201):
+            pending=prepare(a,payload,parent)["uploadId"]
+            put(a,pending,payload)
+            return commit(a,pending,status)["revisionId"]
+        common=publish(b"common",None)
+        competing=publish(b"current",common)
+        conflict=publish(b"alternative",common,409)
+        latest=competing
+        for n in range(32):
+            latest=publish(f"revision {n}".encode(),latest)
+        retained={v["id"] for v in req("GET",endpoint+"/revisions",a)[0]["items"]}
+        assert {common,competing,conflict,latest}<=retained
+        assert len(retained)<=33
+        assert decide(conflict,latest,"keepHead")["revisionId"]==latest
+        req("GET",endpoint+"/revisions/"+common,a,status=404)
+        assert req("GET",endpoint+"/head",a)[0]["head"]["id"]==latest
     print("Cloud Saves HTTP isolation, consent, file/INI, conflict, restore, deletion and backup passed")
 
 if __name__=="__main__":

@@ -263,7 +263,7 @@ struct Prepare {
     deleted: Vec<Name>,
 }
 impl Prepare {
-    fn validate(&mut self, b: &Binding) -> Result<i64> {
+    fn validate(&mut self, b: &Binding) -> Result<()> {
         if self.inventory.len() > 256 || self.deleted.len() > 256 {
             return Err(invalid());
         }
@@ -302,7 +302,7 @@ impl Prepare {
         {
             return Err(invalid());
         }
-        Ok(size)
+        Ok(())
     }
 }
 async fn stream(c: &mut Context<'_>, scope: &Scope) -> Result<Option<String>> {
@@ -345,7 +345,7 @@ async fn prepare(
                 && p.scope_digest == q.scope_digest
         })
         .ok_or_else(stale)?;
-    let size = q.validate(&plan.binding)?;
+    q.validate(&plan.binding)?;
     let base = match &q.base_revision {
         Value::Null => None,
         Value::String(v) => Some(v.as_str()),
@@ -364,6 +364,19 @@ async fn prepare(
     sqlx::query("INSERT INTO save_streams(id,owner,app,group_id,format) VALUES(?,?,?,?,?) ON CONFLICT(owner,app,group_id,format) DO NOTHING").bind(uuid()).bind(&c.user).bind(&scope.0).bind(&scope.1).bind(&scope.2).execute(&mut *c.tx).await?;
     let stream = stream(&mut c, &scope).await?.ok_or_else(missing)?;
     let fingerprint = digest(encode(&q)?.as_bytes());
+    let mut missing_entries = Vec::new();
+    let mut missing_digests = BTreeSet::new();
+    let mut size = 0;
+    for (index, entry) in q.inventory.iter().enumerate() {
+        let present: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM save_blobs WHERE owner=? AND digest=? AND length(bytes)=?)")
+            .bind(&c.user).bind(&entry.sha256).bind(entry.size).fetch_one(&mut *c.tx).await?;
+        if !present {
+            missing_entries.push(index);
+            if missing_digests.insert((&entry.sha256, entry.size)) {
+                size += entry.size;
+            }
+        }
+    }
     let id = if let Some(row) = sqlx::query(
         "SELECT id,fingerprint,device FROM save_uploads WHERE stream=? AND request_key=?",
     )
@@ -414,10 +427,6 @@ async fn prepare(
         sqlx::query("INSERT INTO save_uploads(id,stream,request_key,fingerprint,plan,inventory,deleted,base,device,reserved,expires) VALUES(?,?,?,?,?,?,?,?,?,?,unixepoch()+86400)").bind(&id).bind(&stream).bind(key(&h)?).bind(fingerprint).bind(encode(&plan)?).bind(encode(&q.inventory)?).bind(encode(&q.deleted)?).bind(base).bind(device).bind(size).execute(&mut *c.tx).await?;
         id
     };
-    let mut missing_entries = Vec::new();
-    for (i, e) in q.inventory.iter().enumerate() {
-        if !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM save_blobs WHERE owner=? AND digest=? AND length(bytes)=?)").bind(&c.user).bind(&e.sha256).bind(e.size).fetch_one(&mut *c.tx).await?{missing_entries.push(i)}
-    }
     c.tx.commit().await?;
     Ok(Json(json!({"uploadId":id,"missing":missing_entries})))
 }
@@ -488,11 +497,14 @@ async fn receive(
         return Err(invalid());
     }
     sqlx::query("INSERT OR IGNORE INTO save_blobs(owner,digest,bytes) VALUES(?,?,?)")
-        .bind(c.user)
+        .bind(&c.user)
         .bind(&e.sha256)
         .bind(bytes.as_ref())
         .execute(&mut *c.tx)
         .await?;
+    // Convert the byte reservation into stored content for each plan that needed
+    // this digest. At most two pending plans per owner have to be reconsidered.
+    sqlx::query("UPDATE save_uploads AS u SET reserved=(SELECT coalesce(sum(size),0) FROM (SELECT DISTINCT json_extract(j.value,'$.sha256') hash,json_extract(j.value,'$.size') size FROM json_each(u.inventory) j) pending WHERE NOT EXISTS(SELECT 1 FROM save_blobs b WHERE b.owner=? AND b.digest=pending.hash AND length(b.bytes)=pending.size)) WHERE u.result IS NULL AND u.stream IN (SELECT id FROM save_streams WHERE owner=?)").bind(&c.user).bind(&c.user).execute(&mut *c.tx).await?;
     c.tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
