@@ -98,6 +98,7 @@ struct Product {
     availability: String,
     rights: String,
     steam_id: Option<u32>,
+    user_data: Option<Value>,
     #[serde(default)]
     aliases: Vec<String>,
     components: Vec<crate::store_prepare::Component>,
@@ -120,6 +121,9 @@ struct Build {
 impl Product {
     fn parse(value: &Value) -> Result<Self, ApiError> {
         let p: Self = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+        if let Some(data) = &p.user_data {
+            app_depot_infrastructure::user_data::Manifest::parse(data)?;
+        }
         let unique: HashSet<_> = p.components.iter().map(|c| &c.name).collect();
         let platforms: HashSet<_> = p.builds.iter().map(|b| &b.platform).collect();
         if p.schema != "StoreRecipeV2"
@@ -427,6 +431,11 @@ async fn add(
             .execute(&mut *tx)
             .await
             .map_err(CatalogError::Sql)?;
+        if let Some(template) = &product.user_data {
+            let provenance = json!({"source":s.base,"recipeId":id,"revision":product.revision,"digest":digest(template.to_string().as_bytes())});
+            let doc = json!({"appDepot":{"userData":template,"userDataSource":provenance}});
+            app_depot_infrastructure::declarations::append(&mut tx, "App", &app.id, &doc).await?;
+        }
         app.id
     };
     let (enabled, automatic, hours): (bool,bool,i64) = sqlx::query_as("SELECT enabled,automatic,hours FROM store_observations WHERE source=? AND product=? ORDER BY id LIMIT 1")
@@ -459,6 +468,69 @@ async fn add(
         });
     }
     Ok((StatusCode::ACCEPTED, Json(json!({"id":id,"app":app}))))
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AdoptKnowledge {
+    recipe_revision: u64,
+    app_revision: String,
+}
+async fn knowledge(
+    State(s): State<Store>,
+    Path(app): Path<String>,
+    h: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    admin(&s, &h, false).await?;
+    let row=sqlx::query("SELECT p.id,j.value FROM store_products p JOIN store_catalogs c ON c.source=p.source JOIN json_each(c.recipes) j ON json_extract(j.value,'$.id')=p.id WHERE p.app=? AND p.source=?").bind(app).bind(&s.base).fetch_optional(&s.auth.pool).await?;
+    let Some(row) = row else {
+        return Ok(Json(Value::Null));
+    };
+    let r: Value = serde_json::from_str(row.get("value")).map_err(|_| invalid())?;
+    Ok(Json(if r.get("userData").is_some() {
+        json!({"recipeId":row.get::<String,_>("id"),"recipeRevision":r["revision"],"source":s.base,"userData":r["userData"]})
+    } else {
+        Value::Null
+    }))
+}
+async fn adopt_knowledge(
+    State(s): State<Store>,
+    Path(id): Path<String>,
+    h: HeaderMap,
+    Json(input): Json<AdoptKnowledge>,
+) -> Result<Json<Value>, ApiError> {
+    let actor = authorize(&s.auth, &h, true).await?;
+    if !actor.server_admin {
+        return Err(CatalogError::Forbidden.into());
+    }
+    let mut tx = s.auth.pool.begin_with("BEGIN IMMEDIATE").await?;
+    crate::auth::check_current_credential(&mut tx, &s.auth, &h, &actor.id).await?;
+    let row=sqlx::query("SELECT p.app,j.value,d.revision_id,v.data_json FROM store_products p JOIN store_catalogs c ON c.source=p.source JOIN json_each(c.recipes) j ON json_extract(j.value,'$.id')=p.id JOIN declaration_documents d ON d.resource_id=p.app AND d.scope='App' JOIN declaration_revisions v ON v.id=d.revision_id JOIN users u ON u.id=? AND u.status='active' AND u.server_admin WHERE p.source=? AND p.id=?").bind(&actor.id).bind(&s.base).bind(&id).fetch_optional(&mut *tx).await?.ok_or(CatalogError::NotFound)?;
+    let recipe: Value = serde_json::from_str(row.get("value")).map_err(|_| invalid())?;
+    let template = recipe.get("userData").ok_or(CatalogError::NotFound)?;
+    app_depot_infrastructure::user_data::Manifest::parse(template)?;
+    if recipe["revision"] != input.recipe_revision {
+        return Err(CatalogError::StaleEtag.into());
+    }
+    let mut doc: Value = serde_json::from_str(row.get("data_json")).map_err(|_| invalid())?;
+    let provenance = json!({"source":s.base,"recipeId":id,"revision":input.recipe_revision,"digest":digest(template.to_string().as_bytes())});
+    let prior = row.get::<String, _>("revision_id");
+    if doc.pointer("/appDepot/userData") == Some(template)
+        && doc.pointer("/appDepot/userDataSource") == Some(&provenance)
+    {
+        return Ok(Json(json!({"revisionId":prior})));
+    }
+    if prior != input.app_revision {
+        return Err(CatalogError::StaleEtag.into());
+    }
+    if !doc.is_object() || doc.get("appDepot").is_some_and(|v| !v.is_object()) {
+        return Err(CatalogError::Conflict.into());
+    }
+    doc["appDepot"]["userData"] = template.clone();
+    doc["appDepot"]["userDataSource"] = provenance;
+    let rev = app_depot_infrastructure::declarations::append(&mut tx, "App", row.get("app"), &doc)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"revisionId":rev})))
 }
 async fn adopt(
     State(s): State<Store>,
@@ -1055,6 +1127,8 @@ pub fn router(
             axum::routing::put(settings),
         )
         .route("/admin/store/{id}/check", post(check))
+        .route("/admin/store/apps/{app}/user-data", get(knowledge))
+        .route("/admin/store/{id}/user-data", post(adopt_knowledge))
         .route("/admin/store/{id}/adopt", post(adopt))
         .route("/admin/store/{id}/update", post(apply_update))
         .route_layer(axum::middleware::from_fn(

@@ -24,7 +24,9 @@ Direct LAN HTTP supports browser login. Its cookies lack `Secure` but retain `Ht
 
 [GOG Offline Installer imports](gog-offline-import.md) use the pinned innoextract 1.9 package in official OCI images. The Server must run as a non-root user on a host exposing Linux Landlock ABI 4 or newer and permitting the child to install its seccomp filter. Native installations need innoextract 1.9 at `/usr/bin/innoextract` for this mode. Keep adequate disk space for the private snapshot, extracted tree, upload staging and managed CAS. A backend or kernel that cannot enforce the sandbox rejects GOG work with `gog_unavailable`. Migration 0013 adds pending import metadata to upload sessions and requires no configuration changes. Pending metadata is removed on cancellation and consumed in the association commit. [InstallationManifestV1](installation-manifest-v1.md) uses existing declaration revisions and requires no migration or new deployment setting.
 
-## Online backup and portable representation
+## Online library backup and portable representation
+
+This export excludes personal Cloud Saves. See the full host backup procedure below for complete instance recovery.
 
 Current App artwork bindings and their CAS image bytes are included in the same consistent online backup snapshot as the catalog and original Artifacts. Offline restore verifies that every referenced artwork digest is present in the backup before activation. Replaced or removed artwork with no remaining Artifact, artwork or backup reference is reclaimed by ordinary CAS cleanup; an App deletion also records artwork cleanup obligations. Interrupted artwork uploads leave no visible binding and their temporary claims and staging files are recovered on restart.
 
@@ -137,3 +139,9 @@ can group several users behind an intermediate proxy. Untrusted forwarding
 headers do not determine the source or secure-cookie setting. Security event
 history is retained in the catalog (most recent 2048 events). Offline operators
 can inspect event, timestamp, actor and subject IDs without credential material.
+
+### Full host backup with personal Cloud Saves
+
+A Portal backup is a library-only export. Its compacted SQLite snapshot excludes all private save tables' rows, including consent, inventories, content and conflicts. Offline library restore refuses replacement of a target containing private streams or grants.
+
+For complete recovery stop the only Server process using the volume. With host privileges copy the complete managed data root including hidden files, the SQLite database and sidecars, keys and CAS, preserving ownership and permissions. Retain container configuration and separately managed import sources as appropriate. Restrict access to this copy as it contains credentials and private data. Restore the entire copy to an isolated empty volume with the same ownership, start a compatible image and verify readiness, serverId, authenticated user identity, current/history metadata and representative downloaded hashes. Stop the isolated copy before reusing the restored identity. For TrueNAS the same procedure applies to the mounted dataset while the Custom App is stopped.

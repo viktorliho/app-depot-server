@@ -1,3 +1,5 @@
+import { CloudPage } from './cloud'
+import { CloudEditor } from './cloud-editor'
 import React from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Route, Routes } from 'react-router'
@@ -25,6 +27,7 @@ createRoot(document.getElementById('root')!).render(<React.StrictMode><BrowserRo
     <Route path="/artifacts/new-app" element={<ArtifactIngestionPage target="new-app" />} />
     <Route path="/upload/new-app" element={<ArtifactIngestionPage target="new-app" initialSource="device" />} />
     <Route path="/import/new-app" element={<ArtifactIngestionPage target="new-app" initialSource="server" />} />
+    <Route path="/cloud-saves" element={<CloudPage />} />
     <Route path="/account" element={<AccountPage />} />
     <Route path="/operations/:id" element={<OperationPage />} />
     <Route element={<RequireAdmin />}>
@@ -52,6 +55,7 @@ createRoot(document.getElementById('root')!).render(<React.StrictMode><BrowserRo
     <Route path="channels" element={<ChannelsPage />} />
     <Route path="artwork" element={<ArtworkPage />} />
     <Route path="declarations" element={<AppDeclarations />} />
+    <Route path="user-data" element={<CloudEditor />} />
     <Route path="settings" element={<AppSettings />} />
     <Route path="*" element={<UnavailablePage />} />
   </Route>

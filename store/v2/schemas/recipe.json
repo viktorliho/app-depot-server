@@ -332,6 +332,9 @@
         "minLength": 1,
         "maxLength": 160
       }
+    },
+    "userData": {
+      "$ref": "user-data.json"
     }
   },
   "required": [

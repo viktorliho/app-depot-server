@@ -198,3 +198,5 @@ operation against its authenticated owner, including when that caller is an
 administrator. Host administrators can read the underlying files and database.
 Future save deletion needs an explicit lifecycle decision before introducing
 storage for saves.
+
+Personal Cloud Saves use owner-scoped SQLite content and optimistic immutable revisions. See [UserDataManifestV1](user-data.md).

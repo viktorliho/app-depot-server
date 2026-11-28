@@ -47,7 +47,7 @@ function BackupDetail({ id }: { id: string }) {
   const value = manifest.value
   const members = value?.members.slice(page * 50, (page + 1) * 50) || []
   return <section className="panel"><h2>Backup manifest</h2>{manifest.loading ? <LoadingState /> : manifest.error ? <ProblemNotice error={manifest.error} retry={manifest.retry} /> : <>
-    <p>Format {value!.formatVersion}; captured {new Date(value!.capturedAt).toLocaleString()}; {value!.members.length} members. This manifest describes a portable backup directory.</p>
+    <p>Format {value!.formatVersion}; captured {new Date(value!.capturedAt).toLocaleString()}; {value!.members.length} members. This library backup excludes personal Cloud Saves. A complete backup requires host access.</p>
     <button className="button button-secondary" onClick={() => downloadManifest(value!)}>Download manifest.json</button>
     <p className="subtle">Download every member, place it at the exact relative path shown below under one backup directory, and validate the complete directory offline. Browser downloads alone are not a verified restorable backup. This page does not create a ZIP archive.</p>
     <div className="table-wrap section-action"><table><thead><tr><th>Portable relative path</th><th>Kind</th><th>Size</th><th>Actions</th></tr></thead><tbody>{members.map(member => <tr key={member.entryId}><td><code>{member.relativePath}</code><small>SHA-256: {member.sha256}</small></td><td>{member.kind === 'SqliteSnapshot' ? 'SQLite snapshot' : 'CAS object'}</td><td>{Number.isSafeInteger(member.size) ? `${member.size.toLocaleString()} bytes` : 'Verify offline'}</td>
@@ -80,7 +80,7 @@ export function BackupsPage() {
     } catch (failure) { setError(failure) } finally { setBusy(false) }
   }
   return <><PageHeader title="Backups" description="Completed backups with verified available output." actions={<button className="button button-secondary" onClick={() => setRevision(value => value + 1)}>Refresh list</button>} />
-    <section className="panel"><h2>Online backup</h2><p>The Server creates a consistent SQLite/CAS snapshot. Starting a backup does not export it to your computer.</p>
+    <section className="panel"><h2>Online backup</h2><p>The Server creates a library snapshot of SQLite and CAS. Personal Cloud Saves require a full host backup. Starting a backup does not export it to your computer.</p>
       <p className="subtle">Backups contain password hashes and token verifiers. Export only over a trusted network; direct HTTP has no transport confidentiality.</p>
       <button className="button button-primary" onClick={() => void start()} disabled={busy}>{busy ? 'Starting…' : 'Start online backup'}</button>{error !== undefined && <ProblemNotice error={error} />}</section>
     {operation && <OperationNotice id={operation} />}

@@ -1,0 +1,30 @@
+# Cloud Saves Client integration
+
+Discover userDataVersions containing 1 on capabilities, then obtain serverId and userId from authenticated GET /api/v1/me. Use independent device sessions for upload. Browser sessions support personal management with normal CSRF protection. Guest requests fail with 401 and PATs cannot use these personal routes. A valid identity with insufficient credential type receives 403. Device ID identifies the writer, never the owner.
+
+All routes below are relative to /api/v1. Let A be /me/user-data/apps/{app}, G be A/groups/{group}, and S be G/formats/{format}. URL-encode each segment. See [OpenAPI](openapi.yaml) for the JSON schemas.
+
+| Method and route | Contract |
+| --- | --- |
+| GET /me/user-data | Accessible builds, personal streams and private byte usage. |
+| GET A/declaration?releaseId=…&hostPlatform=…&runtime=… | Version and groups, with binding, effective consent, environment, scopeDigest and declaration revision IDs. A nonmatching environment returns no applicable group. |
+| PUT G/preferences/{binding} | Send env, scopeDigest and enabled after review. 204. |
+| GET S/head | head is null or revision metadata. |
+| GET S/revisions | items includes retained historical and conflicting versions. |
+| GET S/revisions/{rev} | Metadata, inventory and explicit deleted entries. |
+| POST S/uploads | Idempotency-Key required. Send env, scopeDigest, baseRevision (explicit null for first sync), complete inventory and deleted. Each inventory entry has source, key, size and lowercase sha256. Deleted contains exactly the source/key pairs removed from the base. Returns uploadId and missing entry indices in sorted (source,key) order. Comparison only examines this owner's content. |
+| PUT S/uploads/{id}/entries/{index} | Supply raw bytes. Verify size and SHA-256 locally as well. 204. Safe to retry the same entry before commit. |
+| POST S/uploads/{id}/commit | No body. 201 published, 200 unchanged, or 409 with status conflict, revisionId and previousHead for a preserved competing snapshot. Retrying the same upload returns its result while valid. |
+| GET S/revisions/{rev}/entries/{index}/content | Authorized raw bytes from that inventory only. |
+| POST S/decisions | Idempotency-Key required. Send expectedHead, sourceRevision and action restore, keepHead or useAlternative. Success returns revisionId. Re-read on a stale head. |
+| DELETE S/data | Supply confirmGroup and expectedHead (nullable). Successful whole-stream deletion returns 204. |
+
+A 409 problem with code scope_changed requires renewed discovery and explicit review, incomplete_upload requires missing bytes. A conflict snapshot has a structured publication result. Handle 400 malformed selection, 401 expired credential, 403 forbidden, 404 inaccessible/missing resources, 409 conflicting retry/precondition, 422 invalid declaration, 429 busy, 507 quota. After an expired upload or uncertain result refetch the head and retained revisions before retry. Reuse an idempotency key only for the same request and identity. Do not retry quota or consent failures blindly.
+
+## Local lifecycle
+
+Persist base revision, consent, staged content and pending job ownership under (serverId,userId,appId,groupId,formatId). Revalidate /me on resume. A different user or Server cannot inherit a pending job. On logout quarantine old-account stages and secrets. Switching accounts on a shared OS profile requires an isolated managed root or explicit resolution of observed directory ownership. Existing unowned saves require a user's import decision.
+
+Before launch resolve the actual Release and execution environment, compare local hashes, the recorded base and remote head. When both sides have independent content preserve both and ask. When only cloud changed, stage, hash and validate the complete inventory before applying it. Serialize local writes with game launch and other sync operations. Reject link traversal, symlink/reparse-point swaps, unsafe names and case collisions. Recheck local preimages before replacement. Journal multi-file changes and recover using staged originals. Never write live game files. The INI adapter patches only declared scalars and preserves all other local bytes.
+
+After exit wait for settled files, take a consistent snapshot and recheck it before commit. An interrupted launch or partial enumeration cannot imply deletion. Offline play remains available. Keep pending snapshots and conflicts durable across shutdown and authentication loss. A restore of a cloud revision changes the server head. Apply it locally only through the same safe path. Cross-platform and cross-architecture synchronization requires explicit compatible format IDs and verified game behavior.

@@ -288,9 +288,12 @@ pub(super) async fn delete_account(
     }
     let result=sqlx::query("UPDATE users SET username='deleted/'||id,username_key=NULL,display_name='',status='deleted',password_hash='!',server_admin=0,publish_permission=0,modified_at=unixepoch(),etag_version=etag_version+1 WHERE id=?").bind(&id).execute(&mut *tx).await;
     if let Err(e) = result {
-        if e.as_database_error()
-            .is_some_and(|err| err.message() == "last_active_admin")
-        {
+        if e.as_database_error().is_some_and(|err| {
+            matches!(
+                err.message(),
+                "last_active_admin" | "delete personal cloud data first"
+            )
+        }) {
             return Err(CatalogError::Conflict.into());
         }
         return Err(ApiError::server());

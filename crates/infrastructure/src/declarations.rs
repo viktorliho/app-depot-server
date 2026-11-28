@@ -103,6 +103,31 @@ pub async fn put(
     if validator != etag("declarations", id, version) {
         return Err(CatalogError::StaleEtag);
     }
+    if let Some(overrides) = data.pointer("/appDepot/userDataOverrides") {
+        if scope != "Release" {
+            return Err(CatalogError::UserData(
+                "Binding refinements belong to Release declarations",
+            ));
+        }
+        let parent: String = sqlx::query_scalar("SELECT v.data_json FROM releases r JOIN declaration_documents d ON d.resource_id=r.app_id AND d.scope='App' JOIN declaration_revisions v ON v.id=d.revision_id WHERE r.id=?").bind(id).fetch_one(&mut *tx).await?;
+        let parent: Value = serde_json::from_str(&parent)?;
+        if parent.pointer("/appDepot/userData").is_none()
+            && !crate::user_data::refinements(overrides)?.is_empty()
+        {
+            return Err(CatalogError::UserData(
+                "Release refinement requires an App user data declaration",
+            ));
+        }
+        crate::user_data::effective(&parent, data)?;
+    }
+    if let Some(manifest) = data.pointer("/appDepot/userData") {
+        if scope != "App" {
+            return Err(CatalogError::UserData(
+                "User data groups belong to App declarations",
+            ));
+        }
+        crate::user_data::Manifest::parse(manifest)?;
+    }
     if scope == "Release" {
         if let Some(value) = data.pointer("/appDepot/installation") {
             let manifest = crate::installation::parse(value)?;
@@ -120,7 +145,7 @@ pub async fn put(
     ))
 }
 
-pub(crate) async fn append(
+pub async fn append(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     scope: &str,
     id: &str,

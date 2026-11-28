@@ -210,8 +210,8 @@ export function AppShell({ app, children }: { app?: DepotApp; children: ReactNod
   const links = app ? [{ to: `/apps/${app.id}`, label: 'Overview', end: true }, { to: `/apps/${app.id}/releases`, label: 'Releases', end: false },
     { to: `/apps/${app.id}/artwork`, label: 'Artwork', end: false },
     { to: `/apps/${app.id}/channels`, label: 'Channels', end: false }, { to: `/apps/${app.id}/declarations`, label: 'Declarations', end: false },
-    ...(manageApp ? [{ to: `/apps/${app.id}/settings`, label: 'Settings', end: false }] : [])]
-    : [{ to: '/', label: 'My Library', end: true }, { to: '/account', label: 'My Account', end: false }, ...(canCreate ? [{ to: '/apps', label: 'Manage applications', end: false }] : [])]
+    ...(manageApp ? [{ to: `/apps/${app.id}/user-data`, label: 'User Data', end: false }, { to: `/apps/${app.id}/settings`, label: 'Settings', end: false }] : [])]
+    : [{ to: '/', label: 'My Library', end: true }, { to: '/cloud-saves', label: 'Cloud Saves', end: false }, { to: '/account', label: 'My Account', end: false }, ...(canCreate ? [{ to: '/apps', label: 'Manage applications', end: false }] : [])]
   return <div className="app-shell">
     <a className="skip-link" href="#main-content">Skip to content</a>
     <aside ref={sidebar} inert={compact && !menuOpen} className={`sidebar ${menuOpen ? 'sidebar-open' : ''}`}>

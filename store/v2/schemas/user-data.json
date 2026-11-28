@@ -1,0 +1,355 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "user-data.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "groups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,63}$"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 2048
+          },
+          "category": {
+            "enum": [
+              "progress",
+              "controls",
+              "preferences",
+              "custom"
+            ]
+          },
+          "recommended": {
+            "type": "boolean"
+          },
+          "bindings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9-]{0,63}$"
+                },
+                "status": {
+                  "enum": [
+                    "candidate",
+                    "approved"
+                  ]
+                },
+                "platform": {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                "hostPlatform": {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                "runtime": {
+                  "enum": [
+                    "native",
+                    "wine",
+                    "proton"
+                  ]
+                },
+                "formatId": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9-]{0,63}$"
+                },
+                "mode": {
+                  "enum": [
+                    "managed",
+                    "observed"
+                  ]
+                },
+                "sources": {
+                  "type": "array",
+                  "items": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[a-z][a-z0-9-]{0,63}$"
+                          },
+                          "root": {
+                            "enum": [
+                              "install",
+                              "gameHome",
+                              "managedAppData",
+                              "winDocuments",
+                              "winLocalAppData",
+                              "winRoamingAppData",
+                              "xdgData",
+                              "xdgConfig",
+                              "macApplicationSupport"
+                            ]
+                          },
+                          "path": {
+                            "type": "string",
+                            "maxLength": 4096
+                          },
+                          "type": {
+                            "enum": [
+                              "file"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "root",
+                          "path",
+                          "type"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[a-z][a-z0-9-]{0,63}$"
+                          },
+                          "root": {
+                            "enum": [
+                              "install",
+                              "gameHome",
+                              "managedAppData",
+                              "winDocuments",
+                              "winLocalAppData",
+                              "winRoamingAppData",
+                              "xdgData",
+                              "xdgConfig",
+                              "macApplicationSupport"
+                            ]
+                          },
+                          "path": {
+                            "type": "string",
+                            "maxLength": 4096
+                          },
+                          "type": {
+                            "enum": [
+                              "files"
+                            ]
+                          },
+                          "files": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "maxLength": 4096
+                            },
+                            "minItems": 1,
+                            "maxItems": 256
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "root",
+                          "path",
+                          "type",
+                          "files"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[a-z][a-z0-9-]{0,63}$"
+                          },
+                          "root": {
+                            "enum": [
+                              "install",
+                              "gameHome",
+                              "managedAppData",
+                              "winDocuments",
+                              "winLocalAppData",
+                              "winRoamingAppData",
+                              "xdgData",
+                              "xdgConfig",
+                              "macApplicationSupport"
+                            ]
+                          },
+                          "path": {
+                            "type": "string",
+                            "maxLength": 4096
+                          },
+                          "type": {
+                            "enum": [
+                              "directory"
+                            ]
+                          },
+                          "depth": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 8
+                          },
+                          "include": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "maxLength": 128
+                            },
+                            "minItems": 1,
+                            "maxItems": 32
+                          },
+                          "exclude": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "maxLength": 128
+                            },
+                            "minItems": 0,
+                            "maxItems": 32
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "root",
+                          "path",
+                          "type",
+                          "depth",
+                          "include",
+                          "exclude"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[a-z][a-z0-9-]{0,63}$"
+                          },
+                          "root": {
+                            "enum": [
+                              "install",
+                              "gameHome",
+                              "managedAppData",
+                              "winDocuments",
+                              "winLocalAppData",
+                              "winRoamingAppData",
+                              "xdgData",
+                              "xdgConfig",
+                              "macApplicationSupport"
+                            ]
+                          },
+                          "path": {
+                            "type": "string",
+                            "maxLength": 4096
+                          },
+                          "type": {
+                            "enum": [
+                              "iniProperties/1"
+                            ]
+                          },
+                          "encoding": {
+                            "enum": [
+                              "utf8-bom-optional"
+                            ]
+                          },
+                          "case": {
+                            "enum": [
+                              "exact",
+                              "ascii-insensitive"
+                            ]
+                          },
+                          "properties": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "section": {
+                                  "type": "string",
+                                  "maxLength": 128
+                                },
+                                "key": {
+                                  "type": "string",
+                                  "maxLength": 128
+                                },
+                                "allowedValues": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "maxLength": 4096
+                                  },
+                                  "minItems": 0,
+                                  "maxItems": 64
+                                }
+                              },
+                              "required": [
+                                "section",
+                                "key"
+                              ]
+                            },
+                            "minItems": 1,
+                            "maxItems": 128
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "root",
+                          "path",
+                          "type",
+                          "encoding",
+                          "case",
+                          "properties"
+                        ]
+                      }
+                    ]
+                  },
+                  "minItems": 1,
+                  "maxItems": 32
+                }
+              },
+              "required": [
+                "id",
+                "status",
+                "platform",
+                "hostPlatform",
+                "runtime",
+                "formatId",
+                "mode",
+                "sources"
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 32
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "category",
+          "recommended",
+          "bindings"
+        ]
+      },
+      "minItems": 0,
+      "maxItems": 32
+    }
+  },
+  "required": [
+    "version",
+    "groups"
+  ]
+}

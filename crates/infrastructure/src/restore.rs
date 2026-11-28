@@ -20,6 +20,8 @@ pub enum RestoreError {
     InvalidBackup,
     #[error("target is active or unsafe")]
     UnsafeTarget,
+    #[error("library restore would replace personal cloud data; restore to an empty root")]
+    PrivateDataPresent,
     #[error("restore requires --replace for a nonempty target")]
     ReplaceRequired,
     #[error(transparent)]
@@ -211,6 +213,26 @@ pub async fn restore(
             let lock = OpenOptions::new().read(true).write(true).open(lock_path)?;
             lock.try_lock_exclusive()
                 .map_err(|_| RestoreError::UnsafeTarget)?;
+            let catalog = target.join("db/catalog.sqlite");
+            if catalog.is_file() {
+                let pool = SqlitePoolOptions::new()
+                    .max_connections(1)
+                    .connect_with(
+                        SqliteConnectOptions::new()
+                            .filename(catalog)
+                            .read_only(true),
+                    )
+                    .await?;
+                let modern: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='save_streams')",
+                )
+                .fetch_one(&pool)
+                .await?;
+                if modern && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM save_streams) OR EXISTS(SELECT 1 FROM save_grants)").fetch_one(&pool).await? {
+                    return Err(RestoreError::PrivateDataPresent);
+                }
+                pool.close().await;
+            }
             target_lock = Some(lock);
         }
     }

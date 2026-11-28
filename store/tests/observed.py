@@ -91,6 +91,7 @@ def run(root, binary):
         for identity in ids:
             path = upstream / "recipes" / (identity + ".json")
             product = {k: recipe[k] for k in ("revision","title","upstream","rights","components","schema")}
+            if "userData" in recipe: product["userData"] = recipe["userData"]
             builds = [dict(platform=p,version=recipe["version"],components=["base"],prepare=recipe["prepare"],
                            launch=recipe["launch"], required=recipe["required"]) for p in ("linux/x86_64","windows/x86_64","macos/aarch64")]
             if recipe["revision"] >= 4:
@@ -126,6 +127,10 @@ if sys.argv[-1].startswith("https://store.steampowered.com/api/appdetails?appids
 os.execv(os.environ["FIXTURE_REAL_CURL"],[os.environ["FIXTURE_REAL_CURL"],*sys.argv[1:]])
 """)
     curl.chmod(0o700)
+    def drain(pipe):
+        for _ in pipe:
+            pass
+
     def start():
         return subprocess.Popen([binary, "serve", *args, "--mode", mode, "--bind", address, "--assets", str(repo / "web/dist")],
                                 env=dict(os.environ, APP_DEPOT_STORE_SOURCE=origin, CURL_CA_BUNDLE=str(cert),
@@ -175,6 +180,7 @@ os.execv(os.environ["FIXTURE_REAL_CURL"],[os.environ["FIXTURE_REAL_CURL"],*sys.a
             event = json.loads(line)
             if "token" in event:
                 break
+        threading.Thread(target=drain,args=(child.stdout,),daemon=True).start()
         rejected(401, "GET", "/admin/store")
         rejected(401, "GET", "/admin/metadata-providers")
         password = secrets.token_hex(20)
@@ -296,6 +302,7 @@ os.execv(os.environ["FIXTURE_REAL_CURL"],[os.environ["FIXTURE_REAL_CURL"],*sys.a
         child.wait()
         Handler.resume.set()
         child = start()
+        threading.Thread(target=drain,args=(child.stdout,),daemon=True).start()
         wait_ready()
         third = observation("Current")
         assert third["release"] != second["release"]
@@ -348,6 +355,22 @@ os.execv(os.environ["FIXTURE_REAL_CURL"],[os.environ["FIXTURE_REAL_CURL"],*sys.a
             time.sleep(.1)
         assert win["currentVersion"]=="win-5" and win["release"]!=before[win["platform"]],win
         assert all(b["release"]==before[b["platform"]] for b in builds if b["platform"]!=win["platform"])
+        recipe["revision"]=5
+        recipe["userData"]={"version":1,"groups":[]}
+        index(7,["demo","another"])
+        api("POST","/admin/store/refresh")
+        app=first["app"]
+        template=api("GET",f"/admin/store/apps/{app}/user-data")
+        assert template["recipeRevision"]==5 and template["userData"]==recipe["userData"]
+        url=f"/apps/{app}/declarations"
+        expected=api("GET",url)["revisionId"]
+        downloads=Handler.downloads
+        releases=api("GET",f"/apps/{app}/releases")["items"]
+        approved=api("POST","/admin/store/demo/user-data",dict(recipeRevision=5,appRevision=expected))
+        assert approved["revisionId"]!=expected
+        assert api("GET",url)["data"]["appDepot"]["userDataSource"]["revision"]==5
+        assert approved==api("POST","/admin/store/demo/user-data",dict(recipeRevision=5,appRevision=expected))
+        assert releases==api("GET",f"/apps/{app}/releases")["items"] and Handler.downloads==downloads
         print("Catalog refresh, standard app, launch resolution, update, deduplication and restart recovery passed")
     finally:
         child.terminate()

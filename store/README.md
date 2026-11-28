@@ -28,3 +28,5 @@ The individual upstream pages linked in each recipe describe official full-game 
 Browse selects all available targets by default. Add to server creates a private App and a durable observation for each selected target. Adding another target reuses the App associated with this catalog source and recipe ID. Components are cached by verified SHA-256. Builds publish independently through ordinary Releases, Artifacts and installation declarations. Activity reports worker progress; an operation with an unknown work total remains indeterminate. My Store Apps provides the observation policy, manual checks, recipe adoption and access to the application workspace.
 
 The DMG reader extracts a declared HFS+ subtree through sandboxed 7-Zip without mounting a volume. The Server writes regular files and preserves executable bits. It excludes the external Applications shortcut outside the bundle and rejects internal links. See [Tree Identity](../docs/tree-identity.md#future-relative-links).
+
+Recipes can supply a UserDataManifestV1 template. See the [declaration and adoption contract](../docs/user-data.md).

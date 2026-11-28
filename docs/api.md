@@ -847,3 +847,5 @@ Guests omit both Authorization and the session cookie. When enabled, guests can 
 | PUT /me/library/preferences/{appId} | `{favorite:boolean,hidden:boolean}` → 204. Send both flags. |
 
 Use the [OpenAPI schemas](openapi.yaml) for field types and Problem Details. Password login and pairing issue independent device sessions. Existing PATs use the same Bearer header and require no conversion.
+
+Personal synchronization routes and device behavior are specified in the [Cloud Saves Client contract](client-user-data.md).

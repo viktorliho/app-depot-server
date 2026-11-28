@@ -11,6 +11,8 @@ use crate::auth::now;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogError {
+    #[error("user data: {0}")]
+    UserData(&'static str),
     #[error("invalid request")]
     Invalid,
     #[error("recipe: {0}")]
@@ -946,6 +948,13 @@ async fn delete_resource(
             .bind(id)
             .execute(&mut *tx)
             .await?;
+        if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM save_streams WHERE app=?)")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?
+        {
+            return Err(CatalogError::Conflict);
+        }
         sqlx::query("DELETE FROM apps WHERE id=?")
             .bind(id)
             .execute(&mut *tx)

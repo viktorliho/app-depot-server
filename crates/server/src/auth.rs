@@ -190,6 +190,11 @@ pub struct ApiError {
 impl From<CatalogError> for ApiError {
     fn from(error: CatalogError) -> Self {
         let (status, code, title) = match error {
+            CatalogError::UserData(reason) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_user_data",
+                reason,
+            ),
             CatalogError::Invalid => (
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
@@ -892,7 +897,7 @@ async fn logout(State(state): State<AuthState>, headers: HeaderMap) -> Result<Re
 }
 
 // Credential issuance and pairing decisions must not outlive a concurrent revocation.
-async fn check_current_credential(
+pub(crate) async fn check_current_credential(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     state: &AuthState,
     headers: &HeaderMap,

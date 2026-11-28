@@ -26,6 +26,7 @@ mod auth;
 mod backups;
 mod catalog;
 mod channels;
+mod cloud;
 mod config;
 mod declarations;
 mod diagnostics;
@@ -327,6 +328,7 @@ async fn server_main() -> Result<(), Box<dyn std::error::Error>> {
             )?;
             let api = auth::router(auth_state.clone())
                 .merge(library::router(auth_state.clone()))
+                .merge(cloud::router(auth_state.clone()))
                 .merge(backups::router(backups::BackupState {
                     auth: auth_state.clone(),
                     root: Arc::new(lock.path.clone()),
@@ -434,6 +436,9 @@ async fn server_main() -> Result<(), Box<dyn std::error::Error>> {
                                     DELETE FROM device_sessions WHERE expires_at<=unixepoch() OR last_seen<=unixepoch()-15552000;").execute(&backup_pool).await;
                                 if result.is_err() {
                                     eprintln!("identity expiry cleanup failed");
+                                }
+                                if cloud::maintenance(&backup_pool).await.is_err() {
+                                    eprintln!("private storage maintenance failed");
                                 }
                                 last_identity_cleanup = Some(std::time::Instant::now());
                             }

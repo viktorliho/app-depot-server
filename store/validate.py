@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 from jsonschema import Draft202012Validator
+from referencing import Registry, Resource
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -20,13 +21,16 @@ def unique_fields(pairs):
 
 def validate():
     catalog = json.loads((ROOT / "catalog.json").read_bytes(), object_pairs_hook=unique_fields)
+    manifest = json.loads((ROOT / "schemas/user-data.json").read_text())
+    Draft202012Validator.check_schema(manifest)
+    registry = Registry().with_resource(manifest["$id"], Resource.from_contents(manifest))
     for name in ("catalog", "recipe"):
         schema = json.loads((ROOT / "schemas" / (name + ".json")).read_text())
         Draft202012Validator.check_schema(schema)
         if name == "catalog":
             Draft202012Validator(schema).validate(catalog)
         else:
-            recipe_schema = Draft202012Validator(schema)
+            recipe_schema = Draft202012Validator(schema, registry=registry)
     if catalog["schema"] != "StoreCatalogV1":
         raise ValueError("unsupported catalog")
     seen = set()

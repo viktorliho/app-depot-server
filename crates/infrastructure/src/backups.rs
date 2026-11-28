@@ -330,6 +330,26 @@ async fn run_one(
             .execute(pool)
             .await?;
     }
+    // Only this isolated copy is modified. Compact into a new file so that
+    // freed pages and journal slack cannot escape through the member API.
+    let private_copy = temporary.join("private-snapshot.sqlite");
+    fs::rename(&snapshot, &private_copy)?;
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&private_copy)
+        .foreign_keys(true);
+    let copy = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await?;
+    sqlx::raw_sql("DELETE FROM save_grants; DELETE FROM save_streams; DELETE FROM save_blobs;")
+        .execute(&copy)
+        .await?;
+    sqlx::query("VACUUM INTO ?")
+        .bind(snapshot.to_str().ok_or(BackupError::Invalid)?)
+        .execute(&copy)
+        .await?;
+    copy.close().await;
+    fs::remove_file(private_copy)?;
     File::open(&snapshot)?.sync_all()?;
     sync_dir(&temporary)?;
     let (size, digest) = digest_file(&snapshot)?;

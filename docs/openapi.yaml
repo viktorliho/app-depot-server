@@ -9,6 +9,628 @@ security:
 - bearerAuth: []
 - cookieAuth: []
 paths:
+  /me/user-data:
+    get:
+      summary: List accessible builds, personal streams and quota
+      tags:
+      - User Data
+      parameters: []
+      responses:
+        '200':
+          description: Successful operation
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  builds:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/UserDataBuild'
+                  streams:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/UserDataStream'
+                  bytesUsed:
+                    type: integer
+                  bytesLimit:
+                    type: integer
+                required:
+                - builds
+                - streams
+                - bytesUsed
+                - bytesLimit
+                additionalProperties: false
+        default:
+          description: See user-data.md for authorization, validation, preconditions
+            and quota errors.
+  /me/user-data/apps/{app}/declaration:
+    get:
+      summary: Resolve applicable user data bindings
+      tags:
+      - User Data
+      parameters:
+      - name: app
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: releaseId
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: hostPlatform
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: runtime
+        in: query
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful operation
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version:
+                    type: integer
+                  groups:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/UserDataPlan'
+                required:
+                - version
+                - groups
+                additionalProperties: false
+        default:
+          description: See user-data.md for authorization, validation, preconditions
+            and quota errors.
+  /me/user-data/apps/{app}/groups/{group}/preferences/{binding}:
+    put:
+      summary: Approve or disable this personal scope
+      tags:
+      - User Data
+      parameters:
+      - name: app
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: group
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: binding
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '204':
+          description: Successful operation
+        default:
+          description: See user-data.md for authorization, validation, preconditions
+            and quota errors.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                env:
+                  $ref: '#/components/schemas/UserDataEnvironment'
+                scopeDigest:
+                  type: string
+                enabled:
+                  type: boolean
+              required:
+              - env
+              - scopeDigest
+              - enabled
+              additionalProperties: false
+  /me/user-data/apps/{app}/groups/{group}/formats/{format}/head:
+    get:
+      summary: Read current revision
+      tags:
+      - User Data
+      parameters:
+      - name: app
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: group
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: format
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful operation
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  head:
+                    oneOf:
+                    - $ref: '#/components/schemas/UserDataRevision'
+                    - type: 'null'
+                required:
+                - head
+                additionalProperties: false
+        default:
+          description: See user-data.md for authorization, validation, preconditions
+            and quota errors.
+  /me/user-data/apps/{app}/groups/{group}/formats/{format}/revisions:
+    get:
+      summary: Read retained revision history and conflicts
+      tags:
+      - User Data
+      parameters:
+      - name: app
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: group
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: format
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful operation
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/UserDataRevision'
+                required:
+                - items
+                additionalProperties: false
+        default:
+          description: See user-data.md for authorization, validation, preconditions
+            and quota errors.
+  /me/user-data/apps/{app}/groups/{group}/formats/{format}/revisions/{rev}:
+    get:
+      summary: Read revision inventory
+      tags:
+      - User Data
+      parameters:
+      - name: app
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: group
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: format
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: rev
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserDataRevisionDetail'
+        default:
+          description: See user-data.md for authorization, validation, preconditions
+            and quota errors.
+  /me/user-data/apps/{app}/groups/{group}/formats/{format}/revisions/{rev}/entries/{index}/content:
+    get:
+      summary: Download one authorized inventory entry
+      tags:
+      - User Data
+      parameters:
+      - name: app
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: group
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: format
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: rev
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: index
+        in: path
+        required: true
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: Successful operation
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        default:
+          description: See user-data.md for authorization, validation, preconditions
+            and quota errors.
+  /me/user-data/apps/{app}/groups/{group}/formats/{format}/uploads:
+    post:
+      summary: Prepare inventory and compare private content
+      tags:
+      - User Data
+      parameters:
+      - name: app
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: group
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: format
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful operation
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  uploadId:
+                    type: string
+                  missing:
+                    type: array
+                    items:
+                      type: integer
+                required:
+                - uploadId
+                - missing
+                additionalProperties: false
+        default:
+          description: See user-data.md for authorization, validation, preconditions
+            and quota errors.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserDataUploadRequest'
+  /me/user-data/apps/{app}/groups/{group}/formats/{format}/uploads/{id}/entries/{index}:
+    put:
+      summary: Upload verified entry bytes
+      tags:
+      - User Data
+      parameters:
+      - name: app
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: group
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: format
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: index
+        in: path
+        required: true
+        schema:
+          type: integer
+      responses:
+        '204':
+          description: Successful operation
+        default:
+          description: See user-data.md for authorization, validation, preconditions
+            and quota errors.
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+  /me/user-data/apps/{app}/groups/{group}/formats/{format}/uploads/{id}/commit:
+    post:
+      summary: Commit snapshot using its recorded base
+      tags:
+      - User Data
+      parameters:
+      - name: app
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: group
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: format
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '201':
+          description: Successful operation
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  revisionId:
+                    type: string
+                  previousHead:
+                    type:
+                    - string
+                    - 'null'
+                required:
+                - status
+                - revisionId
+                - previousHead
+                additionalProperties: false
+        default:
+          description: See user-data.md for authorization, validation, preconditions
+            and quota errors.
+        '200':
+          description: Unchanged snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  revisionId:
+                    type:
+                    - string
+                    - 'null'
+                required:
+                - status
+                - revisionId
+                additionalProperties: false
+        '409':
+          description: Conflict revision retained, or incomplete upload or changed consent.
+            See user-data.md.
+  /me/user-data/apps/{app}/groups/{group}/formats/{format}/decisions:
+    post:
+      summary: Restore history or resolve one conflict
+      tags:
+      - User Data
+      parameters:
+      - name: app
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: group
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: format
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful operation
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  revisionId:
+                    type: string
+                required:
+                - revisionId
+                additionalProperties: false
+        default:
+          description: See user-data.md for authorization, validation, preconditions
+            and quota errors.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                expectedHead:
+                  type: string
+                sourceRevision:
+                  type: string
+                action:
+                  enum:
+                  - restore
+                  - useAlternative
+                  - keepHead
+              required:
+              - expectedHead
+              - sourceRevision
+              - action
+              additionalProperties: false
+  /me/user-data/apps/{app}/groups/{group}/formats/{format}/data:
+    delete:
+      summary: Delete own stream with explicit group and head confirmation
+      tags:
+      - User Data
+      parameters:
+      - name: app
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: group
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: format
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '204':
+          description: Successful operation
+        default:
+          description: See user-data.md for authorization, validation, preconditions
+            and quota errors.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                confirmGroup:
+                  type: string
+                expectedHead:
+                  type:
+                  - string
+                  - 'null'
+              required:
+              - confirmGroup
+              - expectedHead
+              additionalProperties: false
+  /admin/store/apps/{app}/user-data:
+    get:
+      summary: Review available Store declaration
+      tags:
+      - User Data
+      parameters:
+      - name: app
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful operation
+          content:
+            application/json:
+              schema:
+                type:
+                - object
+                - 'null'
+        default:
+          description: See user-data.md for authorization, validation, preconditions
+            and quota errors.
+  /admin/store/{id}/user-data:
+    post:
+      summary: Adopt reviewed Store declaration
+      tags:
+      - User Data
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful operation
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  revisionId:
+                    type: string
+                required:
+                - revisionId
+                additionalProperties: false
+        default:
+          description: See user-data.md for authorization, validation, preconditions
+            and quota errors.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                recipeRevision:
+                  type: integer
+                appRevision:
+                  type: string
+              required:
+              - recipeRevision
+              - appRevision
+              additionalProperties: false
   /me:
     get:
       operationId: readMyIdentity
@@ -6355,6 +6977,251 @@ components:
       name: ad_session
       description: Web UI session. State-changing requests require X-CSRF-Token and Origin validation. HttpOnly and SameSite=Lax always; Secure on HTTPS.
   schemas:
+    UserDataEnvironment:
+      type: object
+      properties:
+        releaseId:
+          type: string
+        hostPlatform:
+          type: string
+        runtime:
+          type: string
+      required:
+      - releaseId
+      - hostPlatform
+      - runtime
+      additionalProperties: false
+    UserDataInventoryKey:
+      type: object
+      properties:
+        source:
+          type: string
+        key:
+          type: string
+      required:
+      - source
+      - key
+      additionalProperties: false
+    UserDataEntry:
+      type: object
+      properties:
+        source:
+          type: string
+        key:
+          type: string
+        size:
+          type: integer
+        sha256:
+          type: string
+      required:
+      - source
+      - key
+      - size
+      - sha256
+      additionalProperties: false
+    UserDataRevision:
+      type: object
+      properties:
+        id:
+          type: string
+        parent:
+          type:
+          - string
+          - 'null'
+        createdAt:
+          type: integer
+        deviceId:
+          type:
+          - string
+          - 'null'
+        conflict:
+          type: boolean
+        restoredFrom:
+          type:
+          - string
+          - 'null'
+        snapshot:
+          type: string
+        appRevision:
+          type: string
+        releaseRevision:
+          type: string
+        scopeDigest:
+          type: string
+      required:
+      - id
+      - parent
+      - createdAt
+      - deviceId
+      - conflict
+      - restoredFrom
+      - snapshot
+      - appRevision
+      - releaseRevision
+      - scopeDigest
+      additionalProperties: false
+    UserDataRevisionDetail:
+      type: object
+      properties:
+        id:
+          type: string
+        parent:
+          type:
+          - string
+          - 'null'
+        createdAt:
+          type: integer
+        deviceId:
+          type:
+          - string
+          - 'null'
+        conflict:
+          type: boolean
+        restoredFrom:
+          type:
+          - string
+          - 'null'
+        snapshot:
+          type: string
+        appRevision:
+          type: string
+        releaseRevision:
+          type: string
+        scopeDigest:
+          type: string
+        inventory:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserDataEntry'
+        deleted:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserDataInventoryKey'
+      required:
+      - id
+      - parent
+      - createdAt
+      - deviceId
+      - conflict
+      - restoredFrom
+      - snapshot
+      - appRevision
+      - releaseRevision
+      - scopeDigest
+      - inventory
+      - deleted
+      additionalProperties: false
+    UserDataBuild:
+      type: object
+      properties:
+        appId:
+          type: string
+        name:
+          type: string
+        releaseId:
+          type: string
+        version:
+          type:
+          - string
+          - 'null'
+        platform:
+          type:
+          - string
+          - 'null'
+      required:
+      - appId
+      - name
+      - releaseId
+      - version
+      - platform
+      additionalProperties: false
+    UserDataStream:
+      type: object
+      properties:
+        appId:
+          type: string
+        name:
+          type: string
+        groupId:
+          type: string
+        formatId:
+          type: string
+        head:
+          type:
+          - string
+          - 'null'
+      required:
+      - appId
+      - name
+      - groupId
+      - formatId
+      - head
+      additionalProperties: false
+    UserDataPlan:
+      type: object
+      properties:
+        env:
+          $ref: '#/components/schemas/UserDataEnvironment'
+        appRevision:
+          type: string
+        releaseRevision:
+          type: string
+        groupId:
+          type: string
+        title:
+          type: string
+        description:
+          type: string
+        category:
+          type: string
+        recommended:
+          type: boolean
+        binding:
+          type: object
+          description: Binding from the UserDataManifestV1 schema.
+        scopeDigest:
+          type: string
+        enabled:
+          type: boolean
+      required:
+      - env
+      - appRevision
+      - releaseRevision
+      - groupId
+      - title
+      - description
+      - category
+      - recommended
+      - binding
+      - scopeDigest
+      - enabled
+      additionalProperties: false
+    UserDataUploadRequest:
+      type: object
+      properties:
+        env:
+          $ref: '#/components/schemas/UserDataEnvironment'
+        scopeDigest:
+          type: string
+        baseRevision:
+          type:
+          - string
+          - 'null'
+        inventory:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserDataEntry'
+        deleted:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserDataInventoryKey'
+      required:
+      - env
+      - scopeDigest
+      - baseRevision
+      - inventory
+      - deleted
+      additionalProperties: false
     StoreSnapshot:
       type: object
       required:
@@ -8416,6 +9283,7 @@ components:
     Capabilities:
       type: object
       properties:
+        userDataVersions: {type: array, items: {type: integer, const: 1}}
         anonymousReadEnabled: {type: boolean, description: Current public guest read policy.}
         serverId: {type: string, format: uuid}
         apiVersion:
@@ -8456,6 +9324,7 @@ components:
           items:
             type: string
       required:
+      - userDataVersions
       - anonymousReadEnabled
       - serverId
       - apiVersion

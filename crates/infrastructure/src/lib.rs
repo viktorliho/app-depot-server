@@ -23,6 +23,7 @@ pub mod installation;
 pub mod recipes;
 pub mod restore;
 pub mod upload;
+pub mod user_data;
 mod zip_import;
 
 #[derive(Debug, thiserror::Error)]
