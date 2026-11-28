@@ -2,6 +2,14 @@
 
 This document defines the current product contract. App Depot Server is a self-hosted service for storing, cataloging, publishing and distributing arbitrary software artifacts. Standard App publication requires only an App name and one file or a directory tree containing at least one regular file. Derived App publication requires a valid RecipeV1. Software-specific declarations are optional. The Server need not determine whether content is executable and never executes uploaded payloads. Installation, execution, runtime management and device integration belong to independent clients.
 
+## Server and Client Core responsibilities
+
+The Server is authoritative for App identity and metadata, platform-targeted Releases, stored Artifacts, and versioned installation, launch and user-data declarations. It validates declarations, retains their history and resolves deterministic plans for the Release and environment specified by a Client. Store workers acquire and prepare application content on the Server using bounded operations. Contributors describe application-specific knowledge through versioned declarations. Adding an application that uses supported operations requires only a declaration change. Store declarations cannot introduce scripts or executable handlers.
+
+Client Core detects the actual host, selects a compatible Release and execution runtime, resolves device-local paths and executes installation and launch, including Wine and Proton integration. Desktop, Decky and CLI should share Core implementations of these policies. Core discovers Managed and Observed data, enumerates and hashes local files, extracts and patches selected structured properties, and owns device-side synchronization planning, staging, journaling, recovery and offline state. It isolates local state by authenticated account and coordinates synchronization with game launch and exit.
+
+For shared state the Server authenticates and authorizes each request, verifies private content, publishes revisions atomically and enforces concurrency, quota, retention and garbage collection. Divergent snapshots from a stale base are retained as conflicts. The Client compares local and remote state, presents the alternatives and obtains the user's decision. The Portal is also a Client for personal history and conflict decisions. The Server checks ownership and the expected head and atomically records the explicit decision. Choosing preferred gameplay progress or configuration belongs to the user.
+
 ## 1. Entities and identities
 
 An **App** has a stable server-generated UUID, a human-readable name, a separate mutable slug, an owner, visibility, optional declarations and Draft or Published state. Changing its name or slug does not change its UUID. The App kind is chosen at creation and is immutable. Existing and upload-created Apps are `standard`. A `derived` App has its own catalog identity, artwork, declarations and lifecycle. A freed slug may be reused.

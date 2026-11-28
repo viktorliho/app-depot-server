@@ -21,6 +21,12 @@ All routes below are relative to /api/v1. Let A be /me/user-data/apps/{app}, G b
 
 A 409 problem with code scope_changed requires renewed discovery and explicit review, incomplete_upload requires missing bytes. A conflict snapshot has a structured publication result. Handle 400 malformed selection, 401 expired credential, 403 forbidden, 404 inaccessible/missing resources, 409 conflicting retry/precondition, 422 invalid declaration, 429 busy, 507 quota. After an expired upload or uncertain result refetch the head and retained revisions before retry. Reuse an idempotency key only for the same request and identity. Do not retry quota or consent failures blindly.
 
+## Shared Client Core responsibilities
+
+Desktop, Decky and CLI should call the same Core implementation for host detection, Release selection, runtime selection, installation, Wine/Proton integration, launch and local synchronization. Pass the actual Release, host platform and runtime to Server plan resolution. Core interprets the returned portable roots and selectors, enumerates and hashes device-local data, extracts and patches INI properties, and manages account-scoped offline work and recovery. A declaration using existing selectors and adapters should work through all three interfaces without application-specific code.
+
+Core compares the local snapshot, recorded base and remote head. Present divergent versions to the owner and submit their explicit choice with the expected head. The Portal can submit the same user decision. If the head changed during review, fetch the new state and present it again. The Server preserves alternatives and validates the decision transactionally. Its response identifies the authoritative cloud revision. Core still has to stage and safely apply that revision on the device.
+
 ## Local lifecycle
 
 Persist base revision, consent, staged content and pending job ownership under (serverId,userId,appId,groupId,formatId). Revalidate /me on resume. A different user or Server cannot inherit a pending job. On logout quarantine old-account stages and secrets. Switching accounts on a shared OS profile requires an isolated managed root or explicit resolution of observed directory ownership. Existing unowned saves require a user's import decision.
