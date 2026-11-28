@@ -1,3 +1,4 @@
+import { NewPassword } from './password'
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router'
 import { apiRequest, type BrowserSession, type DepotApp, ApiError } from './api'
@@ -150,7 +151,8 @@ export function AuthPage({ setup }: { setup: boolean }) {
     <form onSubmit={submit} className="form-stack">
       {setup && <label>Setup token<input autoComplete="off" value={token} onChange={event => setToken(event.target.value)} required /></label>}
       <label>Username<input autoComplete="username" value={username} onChange={event => setUsername(event.target.value)} required /></label>
-      <label>Password{setup && ' (at least 15 characters)'}<input type="password" autoComplete={setup ? 'new-password' : 'current-password'} minLength={setup ? 15 : undefined} value={password} onChange={event => setPassword(event.target.value)} required /></label>
+      {setup ? <NewPassword label="Password" value={password} change={setPassword}/> :
+        <label>Password<input type="password" autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} required /></label>}
       <button className="button button-primary" disabled={busy}>{busy ? 'Please wait…' : setup ? 'Create Admin' : 'Sign in'}</button>
     </form></div></div>
 }
@@ -220,12 +222,12 @@ export function AppShell({ app, children }: { app?: DepotApp; children: ReactNod
         { to: '/admin', label: 'Server overview' }, { to: '/admin/users', label: 'Users & Access' }, { to: '/admin/backups', label: 'Backups' },
         { to: '/admin/store', label: 'Store' }, { to: '/admin/diagnostics', label: 'Diagnostics' }, { to: '/admin/import-sources', label: 'Import Sources' }, { to: '/admin/settings', label: 'Server Settings' }
       ].map(link => <NavLink key={link.to} to={link.to} end={link.to === "/admin"} className={({ isActive }) => `nav-link ${isActive ? 'nav-link-active' : ''}`}>{link.label}</NavLink>)}</nav>}
-      <div className="sidebar-bottom">{!app && canCreate && <Link to="/artifacts/new-app">Add Artifact to a new App</Link>}<ServerVersion /></div>
+      <div className="sidebar-bottom"><ServerVersion /></div>
     </aside>
     {menuOpen && <button className="nav-scrim" aria-label="Close navigation" onClick={() => { setMenuOpen(false); menuButton.current?.focus() }} />}
     <div className="main-column"><header className="topbar"><button ref={menuButton} className="menu-button" aria-label="Open navigation" aria-expanded={menuOpen} onClick={() => setMenuOpen(value => !value)}>☰</button>
       <div className="topbar-context">{app ? <><Link to="/apps">Applications</Link><span aria-hidden="true"> / </span><span>{app.name}</span></> : pathname.startsWith('/admin') ? 'Server administration' : 'Personal workspace'}</div>
-      <div className="topbar-actions"><ThemeButton /><details className="account-menu"><summary>{session.user.username}</summary><div><span>{session.user.serverAdmin ? 'Server Admin' : 'Member'}</span><Link to="/account">Account</Link><button onClick={() => void logout()}>Sign out</button></div></details></div></header>
+      <div className="topbar-actions"><ThemeButton /><details className="account-menu"><summary>{session.user.username}</summary><div><span>{session.user.serverAdmin ? 'Administrator' : session.user.publishPermission ? 'Publisher' : 'User'}</span><Link to="/account">Account</Link><button onClick={() => void logout()}>Sign out</button></div></details></div></header>
       <main id="main-content" tabIndex={-1} className="content">{logoutError !== undefined && <ProblemNotice error={logoutError} />}{children}</main>
     </div>
   </div>

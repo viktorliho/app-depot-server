@@ -1,3 +1,4 @@
+import { NewPassword, validPassword } from './password'
 import { MetadataSettings } from './enrichment'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { apiRequest, idempotencyKey, jsonBody, resource, type Diagnostics, type Page, type ServerSettings, type User } from './api'
@@ -24,7 +25,7 @@ export function ImportSourcesPage() {
   </>
 }
 
-function UserEditor({ id, changed }: { id: string; changed: () => void }) {
+function UserEditor({ id, changed, deleted }: { id: string; changed: () => void; deleted: () => void }) {
   const { state, refresh } = useAuth()
   const current = useResource(`admin-user:${id}`, signal => resource<User>(`/users/${id}`, signal))
   const [publish, setPublish] = useState(false)
@@ -41,7 +42,7 @@ function UserEditor({ id, changed }: { id: string; changed: () => void }) {
     try {
       await apiRequest(`/users/${id}`, { method: 'PATCH', authenticated: true, csrf: state.session!.csrfToken,
         ifMatch: current.value!.etag, ...jsonBody({ publishPermission: publish, serverAdmin: admin, ...(name !== current.value!.value.username ? {username: name} : {}), displayName: display, enabled }) })
-      setNotice('Permissions saved.'); current.retry(); changed()
+      setNotice('Account updated.'); current.retry(); changed()
       if (state.session!.user.id === id) refresh()
     } catch (failure) { setError(failure); throw failure }
   }
@@ -53,7 +54,6 @@ function UserEditor({ id, changed }: { id: string; changed: () => void }) {
     } catch (failure) { setError(failure); throw failure }
   }
   return <section className="panel"><h2>Manage user</h2>{current.loading ? <LoadingState /> : current.error ? <ProblemNotice error={current.error} retry={current.retry} /> : <>
-    <p><strong>{current.value!.value.username}</strong> can read accessible resources as an authenticated user. Publish permission allows new Apps and Release publication; ownership of existing Apps remains after it is revoked. Server Admin can manage all resources and server settings.</p>
     {current.value!.value.lastAdmin && <p>The last active administrator must stay enabled with administrator permission.</p>}
     <div className="form-stack form-panel">
       <label>Username<input value={name} onChange={e => setName(e.target.value)} /></label>
@@ -61,15 +61,15 @@ function UserEditor({ id, changed }: { id: string; changed: () => void }) {
       <label className="checkbox-row"><input type="checkbox" checked={enabled} disabled={current.value?.value.lastAdmin} onChange={e => setEnabled(e.target.checked)} />Account enabled</label><label className="checkbox-row"><input type="checkbox" checked={publish} onChange={event => setPublish(event.target.checked)} />Publish permission</label>
       <label className="checkbox-row"><input type="checkbox" checked={admin} disabled={current.value?.value.lastAdmin} onChange={event => setAdmin(event.target.checked)} />Server Admin</label>
       {(publish !== current.value!.value.publishPermission || admin !== current.value!.value.serverAdmin || name !== current.value!.value.username || display !== current.value!.value.displayName || enabled !== (current.value!.value.status !== "disabled")) &&
-        <ConfirmDialog label="Save permissions" detail={`Set ${current.value!.value.username} to ${admin ? 'Server Admin' : 'non-Admin'} and ${publish ? 'grant' : 'revoke'} Publish permission? Existing App ownership is preserved.`} confirm="Apply permissions" onConfirm={save} />}
+        <ConfirmDialog label="Save changes" detail={enabled ? `Save changes to ${current.value!.value.username}?` : `Disable ${current.value!.value.username} and revoke their credentials?`} confirm="Apply changes" onConfirm={save} />}
     </div>
     <details><summary>Reset password or delete account</summary>
-      <label>New password<input type="password" autoComplete="new-password" value={newPassword} onChange={e=>setNewPassword(e.target.value)} /></label>
-      <ConfirmDialog label="Reset password" detail="Reset the password and revoke all existing credentials?" confirm="Reset password" onConfirm={async()=>{
-        await apiRequest('/users/'+id+'/password',{method:'POST',authenticated:true,csrf:state.session!.csrfToken,...jsonBody({newPassword})});setNewPassword('');setNotice('Password reset.')
+      <NewPassword label="New password" value={newPassword} change={setNewPassword}/>
+      <ConfirmDialog disabled={!validPassword(newPassword)} label="Reset password" detail="Reset the password and revoke all existing credentials?" confirm="Reset password" onConfirm={async()=>{
+        await apiRequest('/users/'+id+'/password',{method:'POST',authenticated:true,csrf:state.session!.csrfToken,...jsonBody({newPassword})});setNewPassword('');current.retry();changed();setNotice('Password reset.')
       }}/>
-      <ConfirmDialog label="Delete account" detail={'Delete '+current.value!.value.username+' and their personal library preferences?'} confirm="Delete account" onConfirm={async()=>{
-        await apiRequest('/users/'+id,{method:'DELETE',authenticated:true,csrf:state.session!.csrfToken,ifMatch:current.value!.etag,...jsonBody({confirmUsername:current.value!.value.username})});changed();current.retry()
+      <ConfirmDialog label="Delete account" disabled={current.value!.value.lastAdmin} detail={'Delete '+current.value!.value.username+' and their personal library preferences?'} confirm="Delete account" onConfirm={async()=>{
+        await apiRequest('/users/'+id,{method:'DELETE',authenticated:true,csrf:state.session!.csrfToken,ifMatch:current.value!.etag,...jsonBody({confirmUsername:current.value!.value.username})});deleted()
       }}/></details>
     <div className="section-action"><ConfirmDialog label="Revoke personal token" detail={`Immediately invalidate ${current.value!.value.username}'s personal API token, if active? This does not delete their account or browser sessions.`} confirm="Revoke token" onConfirm={revoke} /></div>
     {error !== undefined && <ProblemNotice error={error} />}{notice && <p className="success-notice" role="status">{notice}</p>}
@@ -90,6 +90,7 @@ export function UsersPage() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>()
   const [notice, setNotice] = useState('')
+  const addDialog = useRef<HTMLDialogElement>(null)
   const attempt = useRef<{ fingerprint: string; key: string } | null>(null)
   async function create(event: FormEvent) {
     event.preventDefault()
@@ -99,25 +100,24 @@ export function UsersPage() {
     try {
       await apiRequest<User>('/users', { method: 'POST', authenticated: true, csrf: state.session!.csrfToken,
         idempotencyKey: attempt.current.key, ...jsonBody({ username: username.trim(), password, publishPermission: publish }) })
-      attempt.current = null; setUsername(''); setPassword(''); setPublish(false); setCursor(''); setPrevious([])
+      attempt.current = null; setUsername(''); setPassword(''); setPublish(false); addDialog.current?.close()
       setRevision(value => value + 1); setNotice('User created.')
     } catch (failure) { setError(failure) } finally { setBusy(false) }
   }
-  return <><PageHeader title="Users & Access" description="Manage local accounts and global permissions." />
-    <section className="panel"><h2>Permission model</h2><p>Server Admin manages the server and all Apps. Publish permission allows creating Apps and publishing Releases. Owners can continue managing their own Apps after Publish permission is revoked. There are no groups or per-App grants.</p></section>
-    <section className="panel form-panel"><h2>Create user</h2><form className="form-stack" onSubmit={create}>
-      <label>Username<input value={username} onChange={event => setUsername(event.target.value)} required maxLength={64} autoComplete="off" /></label>
-      <label>Initial password<input type="password" value={password} onChange={event => setPassword(event.target.value)} required minLength={15} maxLength={1024} autoComplete="new-password" /></label>
+  return <><PageHeader title="Users & Access" description="Manage local accounts and access." actions={<button className="button button-primary" onClick={() => addDialog.current?.showModal()}>Add user</button>}/>
+    <dialog ref={addDialog} aria-label="Add user" onCancel={e => { if (busy) e.preventDefault() }} onClose={() => {setPassword(''); setError(undefined)}}><h2>Add user</h2><form className="form-stack" onSubmit={create}>
+      <label>Username<input value={username} onChange={event => setUsername(event.target.value)} required maxLength={64} autoComplete="username" /></label>
+      <NewPassword label="Initial password" value={password} change={setPassword}/>
       <label className="checkbox-row"><input type="checkbox" checked={publish} onChange={event => setPublish(event.target.checked)} />Grant Publish permission</label>
-      <button className="button button-primary" disabled={busy || !username.trim() || !password}>{busy ? 'Creating…' : 'Create user'}</button></form>
-      {error !== undefined && <ProblemNotice error={error} />}{notice && <p className="success-notice" role="status">{notice}</p>}
-    </section>
+      <button className="button button-primary" disabled={busy || !username.trim() || !validPassword(password)}>{busy ? 'Creating…' : 'Create user'}</button><button type="button" className="button button-secondary" disabled={busy} onClick={() => addDialog.current?.close()}>Cancel</button></form>
+      {error !== undefined && <ProblemNotice error={error} />}</dialog>{notice && <p role="status">{notice}</p>}
     <section className="panel"><h2>Accounts</h2>{users.loading ? <LoadingState /> : users.error ? <ProblemNotice error={users.error} retry={users.retry} /> : <>
-      {!users.value!.items.length ? <EmptyState title="No users on this page" detail="Create a local account to add one." /> : <div className="table-wrap"><table><thead><tr><th>Username</th><th>Server Admin</th><th>Publish</th><th>Action</th></tr></thead><tbody>{users.value!.items.map(user => <tr key={user.id}><td><strong>{user.username}</strong><small>{user.displayName} · {user.status} · {user.activeSessions} sessions</small></td><td>{user.serverAdmin ? 'Yes' : 'No'}</td><td>{user.publishPermission ? 'Allowed' : 'Not allowed'}</td><td><button className="text-button" onClick={() => setSelected(user.id)}>Manage</button></td></tr>)}</tbody></table></div>}
+      {!users.value!.items.length ? <EmptyState title="No users on this page" detail="Create a local account to add one." /> : <div className="table-wrap"><table><thead><tr><th>Username</th><th>Access</th><th>Status</th><th>Sessions</th><th>Action</th></tr></thead><tbody>{users.value!.items.map(user => <tr key={user.id}><td><strong>{user.username}</strong><small>{user.displayName}</small></td><td>{user.serverAdmin ? 'Administrator' : user.publishPermission ? 'Publisher' : 'User'}</td><td>{user.status}</td><td>{user.activeSessions}</td><td><button className="text-button" onClick={() => setSelected(user.id)}>Manage</button></td></tr>)}</tbody></table></div>}
       <div className="pagination"><button className="button button-secondary" disabled={!cursor} onClick={() => { const stack = [...previous]; setCursor(stack.pop() || ''); setPrevious(stack) }}>Previous page</button>
         <button className="button button-secondary" disabled={!users.value!.nextCursor} onClick={() => { setPrevious(value => [...value, cursor]); setCursor(users.value!.nextCursor!) }}>Next page</button></div>
     </>}</section>
-    {selected && <UserEditor key={selected} id={selected} changed={() => setRevision(value => value + 1)} />}
+    <details><summary>About access permissions</summary><p>Administrators manage all applications and server settings. Publishers can create Apps and publish Releases. Owners retain management access to their Apps when publishing permission is removed.</p></details>
+    {selected && <UserEditor deleted={() => {setSelected(''); users.retry()}} key={selected} id={selected} changed={() => setRevision(value => value + 1)} />}
   </>
 }
 

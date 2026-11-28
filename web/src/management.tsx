@@ -18,7 +18,7 @@ const canManage = (app: DepotApp, user: { id: string; serverAdmin: boolean }) =>
 
 function Notice({ text }: { text: string }) { return <p className="success-notice" role="status">{text}</p> }
 
-export function ConfirmDialog({ label, detail, confirm, onConfirm }: { label: string; detail: string; confirm: string; onConfirm: () => Promise<void> }) {
+export function ConfirmDialog({ label, detail, confirm, onConfirm, disabled }: { disabled?: boolean; label: string; detail: string; confirm: string; onConfirm: () => Promise<void> }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>()
@@ -27,7 +27,7 @@ export function ConfirmDialog({ label, detail, confirm, onConfirm }: { label: st
     try { await onConfirm(); dialog.current?.close() } catch (failure) { setError(failure) }
     finally { setBusy(false) }
   }
-  return <><button className="button button-danger" onClick={() => dialog.current?.showModal()}>{label}</button>
+  return <><button className="button button-danger" disabled={disabled} onClick={() => dialog.current?.showModal()}>{label}</button>
     <dialog ref={dialog} onClose={() => setError(undefined)} aria-label={label}><h2>{label}</h2><p>{detail}</p>{error !== undefined && <ProblemNotice error={error} />}
       <div className="form-actions"><button className="button button-secondary" onClick={() => dialog.current?.close()} disabled={busy}>Cancel</button><button className="button button-danger" onClick={() => void run()} disabled={busy}>{busy ? 'Working…' : confirm}</button></div>
     </dialog></>

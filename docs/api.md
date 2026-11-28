@@ -66,7 +66,7 @@ Analysis returns `422` for `invalid_gog_source`, `gog_missing_volume`, `gog_inva
 
 ## Authentication and authorization
 
-Local accounts authenticate API calls using `Authorization: Bearer <personal-token>`. Each user has at most one active personal token, with no mandatory expiry. `PUT /me/token` issues or replaces it and reveals the secret only in that response; the prior token is invalid immediately. `GET /me/token` returns only metadata; `DELETE` revokes. Admin may revoke another user's token through `DELETE /users/{user_id}/token` without seeing its secret. The Server stores no plaintext token and excludes it from logs. On a fresh data root, `GET /setup` returns `{ "required": true }`. `POST /setup` requires the startup-log token, a same-origin request, a unique username and a password of at least 15 Unicode characters and at most 1024 UTF-8 bytes; it creates exactly one first Admin and returns `201 { "created": true }`. Failed verification or completed setup returns `403`; no token is returned by HTTP. The startup token rotates on restart until setup succeeds. Web UI calls then use a separate login session: `POST /auth/sessions` requires a same-origin check and returns an `ad_session` cookie with `HttpOnly`, `SameSite=Lax`, `Path=/` and no `Domain`, plus a CSRF token. The cookie has `Secure` when the effective origin is HTTPS. Cookie-authenticated state-changing calls send `X-CSRF-Token` and pass Origin checks. Logout invalidates the session. Bearer requests do not use CSRF tokens. Only configured proxy peers may supply HTTPS forwarding; untrusted forwarding headers are ignored. No OAuth/OIDC dependency is required.
+Local accounts authenticate API calls using `Authorization: Bearer <personal-token>`. Each user has at most one active personal token, with no mandatory expiry. `PUT /me/token` issues or replaces it and reveals the secret only in that response; the prior token is invalid immediately. `GET /me/token` returns only metadata; `DELETE` revokes. Admin may revoke another user's token through `DELETE /users/{user_id}/token` without seeing its secret. The Server stores no plaintext token and excludes it from logs. On a fresh data root, `GET /setup` returns `{ "required": true }`. `POST /setup` requires the startup-log token, a same-origin request, a unique username and a password of at least 8 Unicode characters and at most 1024 UTF-8 bytes; it creates exactly one first Admin and returns `201 { "created": true }`. Failed verification or completed setup returns `403`; no token is returned by HTTP. The startup token rotates on restart until setup succeeds. Web UI calls then use a separate login session: `POST /auth/sessions` requires a same-origin check and returns an `ad_session` cookie with `HttpOnly`, `SameSite=Lax`, `Path=/` and no `Domain`, plus a CSRF token. The cookie has `Secure` when the effective origin is HTTPS. Cookie-authenticated state-changing calls send `X-CSRF-Token` and pass Origin checks. Logout invalidates the session. Bearer requests do not use CSRF tokens. Only configured proxy peers may supply HTTPS forwarding; untrusted forwarding headers are ignored. No OAuth/OIDC dependency is required.
 
 | Action | Anonymous | Authenticated reader | App owner | Owner with Publish | Server Admin |
 | --- | --- | --- | --- | --- | --- |
@@ -796,8 +796,8 @@ placed in URLs, crash reports or job records.
 
 New usernames are trimmed and case-insensitive, 1–64 ASCII characters from
 letters, digits, period, hyphen and underscore. Display names support Unicode.
-New and changed passwords permit 15 or more Unicode scalar values up to 1024
-UTF-8 bytes. Existing verifiers continue working. Account creation retries bind
+New and changed passwords permit 8 or more Unicode scalar values up to 1024
+UTF-8 bytes. A passphrase of at least 15 characters is recommended. Existing verifiers continue working. Account creation retries bind
 the requested username and Publish permission. A retry with a different password
 does not replace the original password. Use an explicit reset to change it.
 
@@ -826,3 +826,24 @@ Both bearer and browser session lists expose public revocation identifiers.
    action for the current identity. Revoke the session and clear its credential
    and in-memory data on logout. Test Desktop and Decky under the same and
    different OS accounts, with two Server users and independent devices.
+
+#### Guest discovery and session wire contract
+
+All paths below are relative to `/api/v1`. GET /capabilities works without credentials and returns the persistent UUID `serverId` and the current boolean `anonymousReadEnabled`. The initial setting is false. Admins can change it through PATCH /settings with If-Match. The next request observes the setting. For v0.8.0, where the discovery field is absent, probe GET /apps?pageSize=1 without credentials. A 200, including an empty page, permits guest browsing. A 401 requires sign-in.
+
+Guests omit both Authorization and the session cookie. When enabled, guests can list Public Published Apps, read their artwork and Published Releases, and resolve accessible installation declarations. For file content, GET /artifacts/{artifactId}/content requires an association to a Published Release of a Public App. The same rule applies to tree inventory and GET /artifacts/{artifactId}/files/{fileId}. A CAS identity alone confers no access. Disabled guest reads and invalid credentials return 401. An inaccessible resource can return 404. A supplied invalid credential never falls back to guest. Keep guest caches separate. No account or session is issued, and /me and personal preferences require authentication.
+
+| Device or account operation | JSON request and successful response |
+|---|---|
+| POST /auth/device-sessions | `{username,password,device:{deviceId,name,clientType,platform}}` → `{status:"authorized",sessionId,token}` |
+| POST /auth/quick-connect | `{deviceId,name,clientType,platform}` → `{deviceSecret,userCode,expiresIn:300,interval:5,verificationPath:"/account"}` |
+| POST /auth/quick-connect/preview | Authenticated `{code}` → `{account,name,clientType,platform}`. Unknown code 404, decided 409, expired 410. |
+| POST /auth/quick-connect/decision | Authenticated `{code,approve:boolean}` → 204 |
+| POST /auth/quick-connect/poll | `{deviceSecret}` → `{status:"pending"}`, `{status:"denied"}` or one-time `{status:"authorized",sessionId,token}`. Restart pairing if the redemption response is lost. |
+| GET /me | `{serverId,userId,username,displayName,serverAdmin,publishPermission,session}`. Session is `{kind:"device",id,deviceId}`, `{kind:"browser",id}` or `{kind:"personalAccessToken"}`. |
+| GET /me/sessions | `{items:[{kind,id,name,createdAt,lastActivity,expiresAt,clientType,platform,current}]}`. Times are Unix seconds. |
+| DELETE /me/sessions/{id}, DELETE /me/sessions, DELETE /auth/sessions/current | 204. Revoke one session, all credentials, or the current browser session respectively. |
+| GET /me/library/preferences | `{items:[{appId,favorite,hidden}]}` filtered by current access. Missing preferences default to false. |
+| PUT /me/library/preferences/{appId} | `{favorite:boolean,hidden:boolean}` → 204. Send both flags. |
+
+Use the [OpenAPI schemas](openapi.yaml) for field types and Problem Details. Password login and pairing issue independent device sessions. Existing PATs use the same Bearer header and require no conversion.

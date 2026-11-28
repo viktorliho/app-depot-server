@@ -328,3 +328,14 @@ td small { display: block; color: var(--muted); margin-top: 4px; }
 
 .library-card h2 { margin: 0; overflow-wrap: anywhere; }
 .library-card .form-actions { margin-top: 1rem; }
+
+.account-sections { flex-wrap: wrap; margin-bottom: 1rem; }
+input:-webkit-autofill {
+  -webkit-text-fill-color: var(--text);
+  box-shadow: inset 0 0 0 1000px var(--surface-muted);
+  caret-color: var(--text);
+}
+@media (max-width: 600px) {
+  .device-list li { display: grid; grid-template-columns: minmax(0, 1fr); gap: .4rem; }
+  .device-list button { justify-self: start; }
+}

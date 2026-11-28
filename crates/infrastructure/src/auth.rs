@@ -109,7 +109,7 @@ async fn name_in_use(
         .any(|name| canonical_login(name).as_deref() == Some(key)))
 }
 pub fn valid_password(password: &str) -> bool {
-    password.len() <= 1024 && password.chars().count() >= 15
+    password.len() <= 1024 && password.chars().count() >= 8
 }
 
 static HASH_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
@@ -702,6 +702,14 @@ pub async fn revoke_token(pool: &SqlitePool, user_id: &str) -> Result<(), Storag
 mod tests {
     use super::*;
     use crate::{init_local, lock_local, open_catalog, LocalMode};
+
+    #[test]
+    fn new_password_bounds_count_scalars_and_utf8_bytes() {
+        assert!(!valid_password(&"🔑".repeat(7)));
+        assert!(valid_password(&"🔑".repeat(8)));
+        assert!(valid_password(&"🔑".repeat(256)));
+        assert!(!valid_password(&("🔑".repeat(256) + "a")));
+    }
 
     #[tokio::test]
     async fn initial_setup_rotates_and_only_one_concurrent_admin_wins() {

@@ -95,7 +95,8 @@ def run(root):
         result_headers["status"]=reply.status
         return (json.loads(body) if body else {}), result_headers
 
-    password = "initial synthetic account phrase"
+    password = "🔑" * 8
+    short = password[:-1]
     def login(name, secret):
         info, headers = request("POST", "/auth/sessions", {"username": name, "password": secret})
         assert all(flag in headers["set-cookie"] for flag in ["Secure", "HttpOnly", "SameSite=Lax"])
@@ -107,6 +108,7 @@ def run(root):
                 event = json.loads(line)
                 if event.get("event") == "initial_setup":
                     break
+            request("POST", "/setup", {"username":"admin","password":short,"token":event["token"]},expected=403)
             request("POST", "/setup", {"username": "admin", "password": password, "token": event["token"]}, expected=201)
             admin = login("ADMIN", password)
             me, _ = request("GET", "/me", headers=admin)
@@ -114,6 +116,8 @@ def run(root):
             account_id = me["userId"]
             capabilities,_=request("GET","/capabilities")
             assert capabilities["serverId"]==server_id
+            assert capabilities["anonymousReadEnabled"] is False
+            request("POST","/users",{"username":"alice","password":short},{**admin,"Idempotency-Key":"short"},400)
             for name in ["publisher", "alice", "bob"]:
                 request("POST", "/users", {"username": name, "password": password, "publishPermission": name=="publisher"},
                         {**admin, "Idempotency-Key": name}, 201)
@@ -129,8 +133,10 @@ def run(root):
             request("PATCH",target,{"username":"Alice-New"},{**admin,"If-Match":headers["etag"]})
             renamed, _ = request("GET", "/me", headers=alice)
             assert renamed["userId"] == a["userId"] and renamed["displayName"] == "Алиса"
-            request("POST", "/me/password", {"currentPassword":password,"newPassword":"temporary synthetic password"},alice,204)
+            request("POST","/me/password",{"currentPassword":password,"newPassword":short},alice,400)
+            request("POST", "/me/password", {"currentPassword":password,"newPassword":"a" * 8},alice,204)
             request("GET","/me",headers=alice,expected=401)
+            request("POST",target+"/password",{"newPassword":short},admin,400)
             request("POST",target+"/password",{"newPassword":password},admin,204)
             another = login("ALICE-NEW", password)
             request("DELETE","/me/sessions",headers=another,expected=204)
@@ -197,12 +203,15 @@ def run(root):
                 request("PATCH",path,{"serverAdmin":True},{**helper_session,"If-Match":h["etag"]})
         secret_file=root/"reset"
         secret_file.touch(mode=0o600)
-        secret_file.write_text("replacement synthetic passphrase\n")
-        subprocess.run([BINARY,"recover-admin","--data-root",data,"--username","admin","--password-file",secret_file],check=True)
+        secret_file.write_text(short + "\n")
+        recovery = [BINARY,"recover-admin","--data-root",data,"--username","admin","--password-file",secret_file]
+        assert subprocess.run(recovery).returncode != 0
+        secret_file.write_text(password + "\n")
+        subprocess.run(recovery,check=True)
         secret_file.unlink()
         with server():
             request("GET","/me",headers=admin,expected=401)
-            recovered=login("admin","replacement synthetic passphrase")
+            recovered=login("admin",password)
             identity,_=request("GET","/me",headers=recovered)
             assert (identity["userId"],identity["serverId"])==(account_id,server_id)
             request("GET","/me",headers=bob)

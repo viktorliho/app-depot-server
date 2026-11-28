@@ -210,7 +210,7 @@ paths:
                   type: string
                 newPassword:
                   type: string
-                  minLength: 15
+                  minLength: 8
                   maxLength: 1024
                   writeOnly: true
                   description: Maximum 1024 UTF-8 bytes.
@@ -243,7 +243,7 @@ paths:
               properties:
                 newPassword:
                   type: string
-                  minLength: 15
+                  minLength: 8
                   maxLength: 1024
                   writeOnly: true
                   description: Maximum 1024 UTF-8 bytes.
@@ -2387,6 +2387,10 @@ paths:
       - cookieAuth: []
   /apps/{app_id}/artwork:
     get:
+      security:
+      - {}
+      - bearerAuth: []
+      - cookieAuth: []
       operationId: listAppArtwork
       tags: [Artwork]
       summary: List current App artwork bindings, ordered by role
@@ -2420,6 +2424,10 @@ paths:
       required: true
       schema: { type: string, minLength: 1, maxLength: 80 }
     get:
+      security:
+      - {}
+      - bearerAuth: []
+      - cookieAuth: []
       operationId: getAppArtwork
       tags: [Artwork]
       summary: Read a current artwork binding
@@ -2509,6 +2517,10 @@ paths:
         '428': { $ref: '#/components/responses/PreconditionRequired' }
   /apps/{app_id}/artwork/{role}/content:
     get:
+      security:
+      - {}
+      - bearerAuth: []
+      - cookieAuth: []
       operationId: downloadAppArtwork
       tags: [Artwork]
       summary: Read stored image bytes through App authorization
@@ -6453,7 +6465,8 @@ components:
           maxLength: 255
         password:
           type: string
-          minLength: 15
+          description: At most 1024 UTF-8 bytes. At least 15 characters recommended.
+          minLength: 8
           maxLength: 1024
       required: [token, username, password]
       additionalProperties: false
@@ -8336,7 +8349,8 @@ components:
           minLength: 1
         password:
           type: string
-          minLength: 15
+          description: At most 1024 UTF-8 bytes. At least 15 characters recommended.
+          minLength: 8
           maxLength: 1024
         publishPermission:
           type: boolean
@@ -8402,6 +8416,7 @@ components:
     Capabilities:
       type: object
       properties:
+        anonymousReadEnabled: {type: boolean, description: Current public guest read policy.}
         serverId: {type: string, format: uuid}
         apiVersion:
           type: string
@@ -8441,6 +8456,8 @@ components:
           items:
             type: string
       required:
+      - anonymousReadEnabled
+      - serverId
       - apiVersion
       - recipeVersions
       - build

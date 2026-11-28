@@ -1303,6 +1303,14 @@ async fn acknowledged_range_survives_real_process_kill() {
             .0,
         200
     );
+    let guest_policy = || {
+        let (status, body) = request(addr, "GET", "/api/v1/capabilities", "", &[], &[]).unwrap();
+        assert_eq!(status, 200);
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["anonymousReadEnabled"]
+            .as_bool()
+            .unwrap()
+    };
+    assert!(!guest_policy());
     let settings_path = "/api/v1/settings";
     let (status, _) = request(
         addr,
@@ -1320,6 +1328,16 @@ async fn acknowledged_range_survives_real_process_kill() {
     assert_eq!(
         request(addr, "GET", &app_path, "", &[], &[]).unwrap().0,
         200
+    );
+    assert!(guest_policy());
+    for path in ["/api/v1/me", "/api/v1/me/library/preferences"] {
+        assert_eq!(request(addr, "GET", path, "", &[], &[]).unwrap().0, 401);
+    }
+    assert_eq!(
+        request(addr, "GET", &app_path, "invalid", &[], &[])
+            .unwrap()
+            .0,
+        401
     );
     let artwork_path = format!("{app_path}/artwork/steam.hero");
     let artwork_bytes = include_bytes!("fixtures/artwork.png");
@@ -1402,6 +1420,7 @@ async fn acknowledged_range_survives_real_process_kill() {
         .0,
         200
     );
+    assert!(!guest_policy());
     assert_eq!(
         request(
             addr,

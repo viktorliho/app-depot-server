@@ -1020,15 +1020,17 @@ pub async fn reader(state: &AuthState, headers: &HeaderMap) -> Result<Option<Pri
     if supplied {
         return authorize(state, headers, false).await.map(Some);
     }
-    let enabled: i64 =
-        sqlx::query_scalar("SELECT anonymous_read_enabled FROM server_settings WHERE id=1")
-            .fetch_one(&state.pool)
-            .await
-            .map_err(|_| ApiError::server())?;
-    if enabled == 0 {
+    if !anonymous_read_enabled(&state.pool).await? {
         return Err(ApiError::unauthenticated());
     }
     Ok(None)
+}
+
+pub(crate) async fn anonymous_read_enabled(pool: &SqlitePool) -> Result<bool, ApiError> {
+    sqlx::query_scalar("SELECT anonymous_read_enabled FROM server_settings WHERE id=1")
+        .fetch_one(pool)
+        .await
+        .map_err(|_| ApiError::server())
 }
 
 pub(crate) async fn server_id(pool: &SqlitePool) -> Result<String, ApiError> {
