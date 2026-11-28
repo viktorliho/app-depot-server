@@ -350,7 +350,7 @@ export function ReleaseDetail() {
       {!derived && <div><dt>Launch entry points</dt><dd>{launchCount ?? 'Loading…'} · <Link to={`${path}?view=launch`}>Open launch</Link></dd></div>}
     </dl></section>}
     {snapshot.loading ? <LoadingState label="Loading release declarations…" /> : snapshot.error ? <ProblemNotice error={snapshot.error} retry={snapshot.retry} /> : null}
-    {derived && section === 'Overview' && <RecipeSection key={release!.id + release!.state} appId={app.id} release={release!} editable={!!mutable} canPublish={canPublish} onChange={current.retry} onSaved={updated => { recipeEtag.current = { original: current.value?.etag, updated } }} />}
+    {derived && section === 'Overview' && <RecipeSection key={release!.id + release!.state} appId={app.id} release={release!} editable={!!mutable} canPublish={allowed && canPublish} onChange={current.retry} onSaved={updated => { recipeEtag.current = { original: current.value?.etag, updated } }} />}
     {!derived && section === 'Artifacts' && <section className="panel"><h2>Contents / Artifacts</h2><p>Browse original files, download content and manage entry points for each Artifact.</p>{associations.loading ? <LoadingState /> : associations.error ? <ProblemNotice error={associations.error} retry={associations.retry} /> : <>
       {!associations.value!.items.length && <EmptyState title="No Artifacts associated" detail="Upload or associate an Artifact before publishing." />}
       {associations.value!.items.length === 1 && !associations.value!.nextCursor && <p><Link className="button button-primary" to={`/apps/${app.id}/releases/${releaseId}/artifacts/${associations.value!.items[0].id}`}>Explore content</Link></p>}

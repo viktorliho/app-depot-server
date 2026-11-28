@@ -32,8 +32,15 @@ async fn definition(
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let actor = reader(&state, &headers).await?;
-    let (recipe, etag) = recipes::get(&state.pool, actor.as_ref(), &id).await?;
-    json_response(StatusCode::OK, None, etag, recipe)
+    let (recipe, etag, candidate) = recipes::get(&state.pool, actor.as_ref(), &id).await?;
+    let mut response = json_response(StatusCode::OK, None, etag, recipe)?;
+    if candidate {
+        response.headers_mut().insert(
+            "app-depot-prepared-candidate",
+            HeaderValue::from_static("true"),
+        );
+    }
+    Ok(response)
 }
 
 async fn put(
@@ -71,16 +78,111 @@ async fn resolve(
     headers: HeaderMap,
     Path(id): Path<String>,
     target: Result<Query<Platform>, QueryRejection>,
-) -> Result<Json<recipes::Lock>, ApiError> {
+) -> Result<Response, ApiError> {
     let actor = reader(&state, &headers).await?;
     let Query(target) = target.map_err(|_| CatalogError::from(RecipeError::Platform))?;
+    let lock = recipes::lock(&state.pool, actor.as_ref(), &id, &target.platform).await?;
+    let stability = if lock.candidate {
+        "candidate"
+    } else if lock.pinned {
+        "operator-pin"
+    } else if lock.captured_at.is_some() {
+        "publication"
+    } else if lock.published {
+        "legacy-dynamic"
+    } else {
+        "draft"
+    };
+    let captured = lock.captured_at;
+    let mut response = Json(lock).into_response();
+    response
+        .headers_mut()
+        .insert("app-depot-lock-origin", HeaderValue::from_static(stability));
+    if let Some(time) = captured {
+        response
+            .headers_mut()
+            .insert("app-depot-lock-time", time.into());
+    }
+    Ok(response)
+}
+
+async fn provenance(
+    State(state): State<AuthState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(target): Query<Platform>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let actor = reader(&state, &headers).await?;
     Ok(Json(
-        recipes::lock(&state.pool, actor.as_ref(), &id, &target.platform).await?,
+        recipes::provenance(&state.pool, actor.as_ref(), &id, &target.platform).await?,
     ))
+}
+async fn read_tracking(
+    State(state): State<AuthState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(target): Query<Platform>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let actor = authorize(&state, &headers, false).await?;
+    let (policy, status) =
+        recipes::tracking(&state.pool, &actor, &id, &target.platform, None).await?;
+    Ok(Json(serde_json::json!({"policy":policy,"status":status})))
+}
+async fn set_tracking(
+    State(state): State<AuthState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(target): Query<Platform>,
+    Json(policy): Json<recipes::Tracking>,
+) -> Result<StatusCode, ApiError> {
+    let actor = authorize(&state, &headers, true).await?;
+    recipes::tracking(&state.pool, &actor, &id, &target.platform, Some(policy)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn check_update(
+    State(state): State<AuthState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(target): Query<Platform>,
+) -> Result<Json<recipes::Candidate>, ApiError> {
+    let actor = authorize(&state, &headers, false).await?;
+    Ok(Json(
+        recipes::candidate(&state.pool, &actor, &id, &target.platform, false).await?,
+    ))
+}
+async fn prepare_update(
+    State(state): State<AuthState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(target): Query<Platform>,
+) -> Result<Json<recipes::Candidate>, ApiError> {
+    let actor = authorize(&state, &headers, true).await?;
+    Ok(Json(
+        recipes::candidate(&state.pool, &actor, &id, &target.platform, true).await?,
+    ))
+}
+async fn pin(
+    State(state): State<AuthState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let actor = authorize(&state, &headers, true).await?;
+    recipes::pin_legacy(&state.pool, &actor, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub fn router(state: AuthState) -> Router {
     Router::new()
+        .route("/releases/{release_id}/recipe/provenance", get(provenance))
+        .route(
+            "/releases/{release_id}/recipe/tracking",
+            get(read_tracking).put(set_tracking),
+        )
+        .route(
+            "/releases/{release_id}/recipe/update",
+            get(check_update).post(prepare_update),
+        )
+        .route("/releases/{release_id}/recipe/pin", post(pin))
         .route("/releases/{release_id}/recipe", get(definition).put(put))
         .route("/releases/{release_id}/recipe/lock", get(resolve))
         .route("/releases/{release_id}/recipe/preview", post(preview))

@@ -1,0 +1,59 @@
+{
+  "schema": "StoreRecipeV2",
+  "revision": 1,
+  "id": "net.openra.red-alert",
+  "title": "OpenRA — Red Alert",
+  "rights": "OpenRA is distributed under GPL-3.0. Original game artwork and other optional game data remain subject to their respective licenses. The game may request additional content on first launch.",
+  "upstream": "https://www.openra.net/",
+  "availability": "available",
+  "summary": "Play the Red Alert real-time strategy mod for OpenRA.",
+  "publisher": "OpenRA developers",
+  "components": [
+    {
+      "name": "portable",
+      "url": "https://github.com/OpenRA/OpenRA/releases/download/release-20250330/OpenRA-release-20250330-x64-winportable.zip",
+      "bytes": 73079233,
+      "sha256": "880d46098dbdafaabf26a1c2411f23d60abe0a5c78f5b9eaf23c1e45ce6cb6fc",
+      "format": "zip",
+      "github": {
+        "repository": "OpenRA/OpenRA",
+        "prefix": "OpenRA-release-",
+        "suffix": "-x64-winportable.zip",
+        "previews": false,
+        "asset_template": "OpenRA-{tag}-x64-winportable.zip"
+      }
+    }
+  ],
+  "builds": [
+    {
+      "platform": "windows/x86_64",
+      "version": "release-20250330",
+      "components": [
+        "portable"
+      ],
+      "required": [
+        "RedAlert.exe",
+        "COPYING"
+      ],
+      "prepare": [
+        {
+          "operation": "extract",
+          "component": "portable",
+          "from_prefix": "",
+          "to_prefix": "",
+          "include": [
+            "**"
+          ],
+          "exclude": [],
+          "on_conflict": "reject"
+        }
+      ],
+      "launch": {
+        "path": "RedAlert.exe",
+        "cwd": "",
+        "args": []
+      },
+      "verify_native": true
+    }
+  ]
+}

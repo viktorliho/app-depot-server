@@ -115,13 +115,68 @@ async function verifyVisualRecipe(page, base, preview, treeAssociationId) {
   await editor.getByRole('button', { name: 'Save and validate recipe' }).click()
   await editor.getByText('Draft saved. All targets validated.').waitFor()
   await editor.getByRole('button', { name: 'Publish release' }).click()
-  await editor.getByRole('heading', { name: 'Currently resolved components' }).waitFor()
+  await editor.getByRole('heading', { name: 'Resolved components' }).waitFor()
   await editor.locator('.recipe-layout').getByText('assets/tree.txt', { exact: true }).waitFor()
+  await editor.getByText(/Immutable publication lock/).waitFor()
+  await editor.getByRole('button', {name: 'Check component releases'}).click()
+  await editor.getByText('Up to date', {exact:true}).waitFor()
+  const rootRelease = new URL(page.url()).pathname.split('/').pop()
+  const platform = await editor.getByLabel('Installation target').inputValue()
+  await page.evaluate(async ({id,platform}) => {
+    const root = '/api/v1'
+    const get = async path => {
+      const response = await fetch(root + path)
+      if (!response.ok) throw new Error(`Component read failed: ${response.status}`)
+      return response.json()
+    }
+    const { csrfToken } = await get('/auth/sessions/current')
+    const post = async (path, data, etag) => {
+      const response = await fetch(root + path, {method:'POST', headers:{
+        'Content-Type':'application/json','X-CSRF-Token':csrfToken,
+        'Idempotency-Key':cryptoKey(), ...(etag ? {'If-Match':etag} : {})
+      },body:data ? JSON.stringify(data) : undefined})
+      if (!response.ok) throw new Error(`Component publication failed: ${response.status}`)
+      return response.json()
+    }
+    function cryptoKey() { return Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-') }
+    const lock = await get(`/releases/${id}/recipe/lock?platform=${encodeURIComponent(platform)}`)
+    const component = Object.values(lock.releases).find(node => Object.values(node.artifacts).includes(lock.files['bin/source-port'].artifactId))
+    const next = await post(`/apps/${component.appId}/releases`, {version:'Browser engine update',buildPlatform:platform})
+    await post(`/releases/${next.id}/artifacts`,{artifactId:lock.files['bin/source-port'].artifactId})
+    const etag = (await fetch(root + '/releases/' + next.id)).headers.get('etag')
+    await post(`/releases/${next.id}/publish`,null,etag)
+  }, {id:rootRelease,platform})
+  await editor.getByRole('button', {name:'Check component releases'}).click()
+  await editor.getByRole('button', {name:'Prepare candidate'}).click()
+  await editor.getByText('Validated candidate',{exact:true}).waitFor()
+  if (process.env.M18_DERIVED_SCREENSHOTS) {
+    const size = page.viewportSize()
+    for (const width of [1280,390]) {
+      await page.setViewportSize({width,height:880})
+      await editor.scrollIntoViewIfNeeded()
+      await page.screenshot({path:join(process.env.M18_DERIVED_SCREENSHOTS,`derived-${width}.png`),fullPage:true})
+    }
+    if (size) await page.setViewportSize(size)
+  }
+  await editor.getByRole('button', {name:'Publish validated release'}).click()
+  await editor.getByRole('status').filter({hasText:'Published'}).waitFor()
   if (preview) await restartLanPreview(preview)
   await page.reload({ waitUntil: 'domcontentloaded' })
   await editor.locator('.recipe-layout').getByText('assets/tree.txt', { exact: true }).waitFor()
   await editor.getByText('bin/source-port', { exact: true }).first().waitFor()
   if (await editor.getByRole('button', { name: 'Save and validate recipe' }).count()) throw new Error('Published recipe was editable')
+  // Release the test composition's retention edges before the later lifecycle
+  // scenario removes the synthetic base library.
+  await page.evaluate(async id => {
+    const root = '/api/v1'
+    const session = await (await fetch(root+'/auth/sessions/current')).json()
+    const info = await (await fetch(root+'/releases/'+id)).json()
+    const url = root+'/apps/'+info.appId
+    const etag = (await fetch(url)).headers.get('etag')
+    const response = await fetch(url,{method:'DELETE',headers:{'If-Match':etag,'X-CSRF-Token':session.csrfToken,'Idempotency-Key':'remove-browser-composition'}})
+    if(response.status !== 202) throw new Error(`Composition cleanup failed: ${response.status}`)
+  },rootRelease)
+
 }
 
 async function verifyGogImporter(page, base, inbox, fixtures, preview) {

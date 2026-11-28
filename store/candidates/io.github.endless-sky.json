@@ -1,0 +1,58 @@
+{
+  "schema": "StoreRecipeV2",
+  "revision": 1,
+  "id": "io.github.endless-sky",
+  "title": "Endless Sky",
+  "rights": "The game engine is GPL-3.0 licensed. Game data and artwork have separate licenses and credits in the upstream distribution.",
+  "upstream": "https://endless-sky.github.io/",
+  "availability": "available",
+  "summary": "Explore, trade and take missions in an open-source space adventure.",
+  "publisher": "Endless Sky contributors",
+  "components": [
+    {
+      "name": "endless-sky",
+      "url": "https://github.com/endless-sky/endless-sky/releases/download/v0.11.4/Endless_Sky-v0.11.4-x86_64.AppImage",
+      "bytes": 364425528,
+      "sha256": "9d86f4da134672c191dfdfe5681bea60daa3e42a7928f6e1696406edfca45b22",
+      "format": "raw",
+      "github": {
+        "repository": "endless-sky/endless-sky",
+        "prefix": "Endless_Sky-",
+        "suffix": "-x86_64.AppImage",
+        "previews": false,
+        "asset_template": "Endless_Sky-{tag}-x86_64.AppImage"
+      }
+    }
+  ],
+  "builds": [
+    {
+      "platform": "linux/x86_64",
+      "version": "v0.11.4",
+      "components": [
+        "endless-sky"
+      ],
+      "required": [
+        "endless-sky"
+      ],
+      "prepare": [
+        {
+          "operation": "extract",
+          "component": "endless-sky",
+          "from_prefix": "",
+          "to_prefix": "",
+          "include": [
+            "**"
+          ],
+          "exclude": [],
+          "on_conflict": "reject"
+        }
+      ],
+      "launch": {
+        "path": "endless-sky",
+        "cwd": "",
+        "args": []
+      },
+      "verify_native": true
+    }
+  ]
+}

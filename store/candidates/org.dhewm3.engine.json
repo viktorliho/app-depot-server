@@ -1,0 +1,65 @@
+{
+  "schema": "StoreRecipeV2",
+  "revision": 1,
+  "id": "org.dhewm3.engine",
+  "title": "dhewm3",
+  "rights": "The engine is provided under the GPL with the additional terms in COPYING.txt. Retail game assets are acquired separately.",
+  "upstream": "https://dhewm3.org/",
+  "availability": "available",
+  "summary": "Source port for classic DOOM 3. The engine requires separately acquired original game resources.",
+  "publisher": "dhewm3 project",
+  "components": [
+    {
+      "name": "engine",
+      "url": "https://github.com/dhewm/dhewm3/releases/download/1.5.5/dhewm3-1.5.5_Linux_amd64.tar.gz",
+      "bytes": 7534656,
+      "sha256": "793f8dbfb523f8e065b99357f438d0f23f8524c85382098264c3278ac8219290",
+      "format": "tar.gz",
+      "github": {
+        "repository": "dhewm/dhewm3",
+        "prefix": "dhewm3-",
+        "suffix": "_Linux_amd64.tar.gz",
+        "exclude": "-mods-",
+        "previews": false,
+        "asset_template": "dhewm3-{tag}_Linux_amd64.tar.gz"
+      }
+    }
+  ],
+  "builds": [
+    {
+      "platform": "linux/x86_64",
+      "version": "1.5.5",
+      "components": [
+        "engine"
+      ],
+      "required": [
+        "dhewm3",
+        "base.so",
+        "base/gamepad.cfg"
+      ],
+      "prepare": [
+        {
+          "operation": "extract",
+          "component": "engine",
+          "from_prefix": "dhewm3/",
+          "to_prefix": "",
+          "include": [
+            "dhewm3",
+            "base.so",
+            "base/gamepad.cfg",
+            "COPYING.txt",
+            "README.txt"
+          ],
+          "exclude": [],
+          "on_conflict": "reject"
+        }
+      ],
+      "launch": {
+        "path": "dhewm3",
+        "cwd": "",
+        "args": []
+      },
+      "verify_native": true
+    }
+  ]
+}

@@ -3582,6 +3582,9 @@ paths:
         '200':
           description: Recipe definition or an unconfigured Draft.
           headers:
+            App-Depot-Prepared-Candidate:
+              schema: {type: string, const: 'true'}
+              description: Present on a validated candidate draft with frozen composition.
             Cache-Control:
               schema: { type: string, const: no-store }
             ETag:
@@ -3696,6 +3699,82 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /releases/{release_id}/recipe/pin:
+    parameters:
+    - {name: release_id, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: pinLegacyRecipe
+      security: [{bearerAuth: []}, {cookieAuth: []}]
+      responses:
+        '204': {description: All targets explicitly pinned at request time.}
+        '409': {description: Requires a legacy published Derived Release.}
+  /releases/{release_id}/recipe/provenance:
+    parameters:
+    - {name: release_id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: platform, in: query, required: true, schema: {$ref: '#/components/schemas/RecipePlatform'}}
+    get:
+      operationId: getRecipeProvenance
+      security: [{}, {bearerAuth: []}, {cookieAuth: []}]
+      responses:
+        '200':
+          description: Captured Store source declarations keyed by association ID. Empty for dynamic layouts or components without Store provenance.
+          content: {application/json: {schema: {type: object, additionalProperties: true}}}
+  /releases/{release_id}/recipe/tracking:
+    parameters:
+    - {name: release_id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: platform, in: query, required: true, schema: {$ref: '#/components/schemas/RecipePlatform'}}
+    get:
+      operationId: getDerivedTracking
+      security: [{bearerAuth: []}, {cookieAuth: []}]
+      responses:
+        '200':
+          description: Tracking policy and last worker status.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [policy, status]
+                properties:
+                  status: {type: string}
+                  policy: &derivedPolicy
+                    type: object
+                    additionalProperties: false
+                    required: [enabled, automaticPublication]
+                    properties:
+                      enabled: {type: boolean}
+                      automaticPublication: {type: boolean}
+    put:
+      operationId: configureDerivedTracking
+      security: [{bearerAuth: []}, {cookieAuth: []}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: *derivedPolicy}}
+      responses:
+        '204': {description: Updated policy.}
+  /releases/{release_id}/recipe/update:
+    parameters:
+    - {name: release_id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: platform, in: query, required: true, schema: {$ref: '#/components/schemas/RecipePlatform'}}
+    get:
+      operationId: checkDerivedComponents
+      security: [{bearerAuth: []}, {cookieAuth: []}]
+      responses:
+        '200': &candidateResponse
+          description: Current or prospective layout and matching release when available.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [releaseId, status, lock]
+                properties:
+                  releaseId: {type: [string, 'null']}
+                  status: {type: string, enum: [current, available, prepared, published]}
+                  lock: {$ref: '#/components/schemas/RecipeLockV1'}
+    post:
+      operationId: prepareDerivedCandidate
+      security: [{bearerAuth: []}, {cookieAuth: []}]
+      responses:
+        '200': *candidateResponse
   /releases/{release_id}/recipe/lock:
     parameters:
     - name: release_id
@@ -3706,7 +3785,7 @@ paths:
       operationId: resolveRecipeLock
       tags: [Recipes]
       summary: Resolve exact releases and a deterministic file layout for one platform
-      description: A manager may resolve a Draft for validation. A fresh resolution of a Published definition follows current selection and access state.
+      description: A manager may resolve a Draft for validation. New publications return their captured layout subject to current dependency authorization. Historical releases remain dynamic until explicitly pinned.
       parameters:
       - name: platform
         in: query
@@ -3721,6 +3800,10 @@ paths:
         '200':
           description: Snapshot of the resolved graph and installation layout for one platform.
           headers:
+            App-Depot-Lock-Origin:
+              schema: {type: string, enum: [draft, legacy-dynamic, candidate, operator-pin, publication]}
+            App-Depot-Lock-Time:
+              schema: {type: integer, format: int64}
             Cache-Control:
               schema: { type: string, const: no-store }
           content:
@@ -7263,6 +7346,7 @@ components:
         product: {type: string}
         platform: {type: string}
         currentVersion: {type: [string, 'null']}
+        replacedAsset: {type: boolean, description: A previously observed asset changed under the same release tag.}
         successfulCheck: {type: [integer, 'null']}
         progress:
           type: [object, 'null']

@@ -2929,14 +2929,7 @@ async fn derived_recipe_lifecycle_resolves_synthetic_artifacts_and_preserves_per
         200,
     );
     let moved = owner.resolve(&release, 200);
-    assert_ne!(
-        early["files"]["bin/game"]["sha256"],
-        moved["files"]["bin/game"]["sha256"]
-    );
-    assert_eq!(
-        moved["files"]["bin/game"]["artifactId"],
-        second_content["artifactId"]
-    );
+    assert_eq!(early, moved);
     assert_eq!(owner.json("GET", &root, &[], None, 200).0, stored);
     let old = early["files"]["bin/game"]["artifactId"].as_str().unwrap();
     assert_eq!(
@@ -3038,7 +3031,29 @@ async fn derived_recipe_lifecycle_resolves_synthetic_artifacts_and_preserves_per
         extra["artifactId"]
     );
 
+    // Seed the database representation written by v0.9.0: Published with its
+    // original recipe and without publication snapshot or retention rows.
+    let historical_app = owner.create(
+        "/apps",
+        json!({"name":"Legacy composition","kind":"derived"}),
+    );
+    let historical = owner.create(&format!("/apps/{historical_app}/releases"), json!({}));
+    owner.save_recipe(&historical, recipe.clone(), 200);
     drop(server);
+    let storage = lock_local(dir.path(), "crash", LocalMode::Dev).unwrap();
+    let pool = open_catalog(&storage).await.unwrap();
+    sqlx::query("UPDATE releases SET state='Published', publication_order=0 WHERE id=?")
+        .bind(&historical)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE apps SET state='Published' WHERE id=?")
+        .bind(&historical_app)
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    drop(storage);
     let _restarted = start(dir.path(), addr);
     assert_eq!(
         reader
@@ -3048,6 +3063,99 @@ async fn derived_recipe_lifecycle_resolves_synthetic_artifacts_and_preserves_per
     );
     assert_eq!(owner.resolve(&top, 200), wrapped);
     assert_eq!(owner.json("GET", &root, &[], None, 200).0, stored);
+    let historical_path = format!("/releases/{historical}/recipe");
+    let legacy_url = format!("{historical_path}/lock?platform=linux%2Fx86_64");
+    let (legacy, headers) = owner.json("GET", &legacy_url, &[], None, 200);
+    assert!(headers
+        .to_ascii_lowercase()
+        .contains("app-depot-lock-origin: legacy-dynamic"));
+    assert_eq!(
+        legacy["files"]["bin/game"]["artifactId"],
+        second_content["artifactId"]
+    );
+    let pin_path = format!("/api/v1{historical_path}/pin");
+    for _ in 0..2 {
+        assert_eq!(
+            request(addr, "POST", &pin_path, &owner.token, &[], &[])
+                .unwrap()
+                .0,
+            204
+        );
+    }
+    let (pinned, headers) = owner.json("GET", &legacy_url, &[], None, 200);
+    assert_eq!(pinned, legacy);
+    assert!(headers
+        .to_ascii_lowercase()
+        .contains("app-depot-lock-origin: operator-pin"));
+    let update_path = format!("/releases/{release}/recipe/update?platform=linux%2Fx86_64");
+    assert_eq!(
+        owner.json("GET", &update_path, &[], None, 200).0["status"],
+        "available"
+    );
+    let prepared = owner.json("POST", &update_path, &[], None, 200).0;
+    assert_eq!(prepared["status"], "prepared");
+    let next_id = prepared["releaseId"].as_str().unwrap();
+    assert_eq!(
+        prepared["lock"]["files"]["bin/game"]["artifactId"],
+        second_content["artifactId"]
+    );
+    assert_eq!(
+        prepared["lock"]["files"]["assets/resources.dat"],
+        early["files"]["assets/resources.dat"]
+    );
+    assert_eq!(
+        owner.json("POST", &update_path, &[], None, 200).0["releaseId"],
+        next_id
+    );
+    let policy_path = format!("/releases/{release}/recipe/tracking?platform=linux%2Fx86_64");
+    let policy = owner.json("GET", &policy_path, &[], None, 200).0;
+    assert_eq!(
+        policy["policy"],
+        json!({"enabled":false,"automaticPublication":false})
+    );
+    let body = serde_json::to_vec(&json!({"enabled":true,"automaticPublication":true})).unwrap();
+    assert_eq!(
+        request(
+            addr,
+            "PUT",
+            &format!("/api/v1{policy_path}"),
+            &owner.token,
+            &[("Content-Type", "application/json")],
+            &body
+        )
+        .unwrap()
+        .0,
+        204
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        if owner.json("GET", &policy_path, &[], None, 200).0["status"] == "published" {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "automatic candidate publication timed out"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    assert_eq!(owner.resolve(next_id, 200), prepared["lock"]);
+    let installed_plan = owner
+        .json(
+            "POST",
+            &format!("/releases/{next_id}/installation/resolve"),
+            &[],
+            Some(json!({"platform":"linux/x86_64"})),
+            200,
+        )
+        .0;
+    assert_eq!(installed_plan["recipe"], prepared["lock"]);
+
+    assert_eq!(owner.resolve(&release, 200), early);
+    assert_eq!(
+        owner.json("GET", &update_path, &[], None, 200).0["status"],
+        "published"
+    );
     let second_path = format!("/releases/{second}");
     let second_etag = response_etag(&owner.json("GET", &second_path, &[], None, 200).1);
     owner.json(
@@ -3058,13 +3166,144 @@ async fn derived_recipe_lifecycle_resolves_synthetic_artifacts_and_preserves_per
             ("Idempotency-Key", "delete-recipe-dependency"),
         ],
         None,
-        202,
+        409,
     );
-    assert_eq!(
-        owner.resolve(&release, 422)["code"],
-        "dependency_unavailable"
+    assert_eq!(owner.resolve(&release, 200), early);
+    let retained_path = format!("/releases/{first}");
+    let retained_etag = response_etag(&owner.json("GET", &retained_path, &[], None, 200).1);
+    owner.json(
+        "DELETE",
+        &retained_path,
+        &[
+            ("If-Match", &retained_etag),
+            ("Idempotency-Key", "retained-engine"),
+        ],
+        None,
+        409,
     );
     assert_eq!(owner.json("GET", &root, &[], None, 200).0, stored);
+}
+
+#[tokio::test]
+#[ignore = "requires verified M18_ENGINE_FIXTURES/{1.5.4,1.5.5} Linux engine trees"]
+async fn real_engine_update_reuses_base_and_cas() {
+    fn cas_bytes(path: &std::path::Path) -> u64 {
+        fs::read_dir(path)
+            .unwrap()
+            .map(|item| {
+                let item = item.unwrap();
+                if item.file_type().unwrap().is_dir() {
+                    cas_bytes(&item.path())
+                } else {
+                    item.metadata().unwrap().len()
+                }
+            })
+            .sum()
+    }
+    let dir = tempfile::tempdir().unwrap();
+    init_local(dir.path(), "crash", LocalMode::Dev).unwrap();
+    let storage = lock_local(dir.path(), "crash", LocalMode::Dev).unwrap();
+    let cas = storage.path.join("cas");
+    let pool = open_catalog(&storage).await.unwrap();
+    let setup = auth::prepare_setup(&pool).await.unwrap().unwrap();
+    let password = "isolated test account passphrase";
+    auth::complete_setup(&pool, &setup, "operator", password)
+        .await
+        .unwrap();
+    let actor = auth::verify_password(&pool, "operator", password)
+        .await
+        .unwrap()
+        .unwrap();
+    let token = auth::issue_token(&pool, &actor.id).await.unwrap().0;
+    pool.close().await;
+    drop(storage);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let _server = start(dir.path(), addr);
+    let owner = RecipeHttp { addr, token };
+    let game = owner.create(
+        "/apps",
+        json!({"name":"Synthetic classic resource fixture"}),
+    );
+    let base = owner.create(
+        &format!("/apps/{game}/releases"),
+        json!({"version":"synthetic"}),
+    );
+    let data = vec![42u8; 1024 * 1024];
+    let base_content = owner.upload_fixture(&base, &data, false);
+    owner.publish(&base, 200);
+    let engine = owner.create("/apps", json!({"name":"dhewm3 engine"}));
+    let derived = owner.create(
+        "/apps",
+        json!({"name":"Synthetic resources with dhewm3","kind":"derived"}),
+    );
+    let root = owner.create(
+        &format!("/apps/{derived}/releases"),
+        json!({"buildPlatform":"linux/x86_64","version":"first"}),
+    );
+    let recipe = json!({"version":1,"dependencies":{"base":{"appId":game,"selector":{"type":"release","releaseId":base}},"engine":{"appId":engine,"selector":{"type":"latest"}}},"targets":{"linux/x86_64":{"operations":[{"dependency":"base","destination":"base/pak000.pk4"},{"dependency":"engine","destination":""}],"launch":{"path":"dhewm3"}}}});
+    let fixtures = std::path::PathBuf::from(std::env::var_os("M18_ENGINE_FIXTURES").unwrap());
+    let mut original = None;
+    for version in ["1.5.4", "1.5.5"] {
+        let release = owner.create(
+            &format!("/apps/{engine}/releases"),
+            json!({"buildPlatform":"linux/x86_64","version":version}),
+        );
+        let src = fixtures.join(version);
+        let dst = dir.path().join("inbox").join(version);
+        fs::create_dir_all(dst.join("base")).unwrap();
+        for name in [
+            "dhewm3",
+            "base.so",
+            "base/gamepad.cfg",
+            "COPYING.txt",
+            "README.txt",
+        ] {
+            fs::copy(src.join(name), dst.join(name)).unwrap();
+        }
+        let before = cas_bytes(&cas);
+        let imported=installer_stream(addr,&owner.token,&format!("engine-{version}"),&json!({"rootId":"inbox","path":version,"mode":"BareTree","target":{"releaseId":release}})).last().unwrap();
+        assert_eq!(imported["phase"], "Completed", "{imported}");
+        owner.publish(&release, 200);
+        let after = cas_bytes(&cas);
+        let lock = if version == "1.5.4" {
+            owner.save_recipe(&root, recipe.clone(), 200);
+            owner.publish(&root, 200);
+            let lock = owner.resolve(&root, 200);
+            original = Some(lock.clone());
+            lock
+        } else {
+            let url = format!("/releases/{root}/recipe/update?platform=linux%2Fx86_64");
+            let candidate = owner.json("POST", &url, &[], None, 200).0;
+            let next = candidate["releaseId"].as_str().unwrap();
+            owner.publish(next, 200);
+            assert_eq!(
+                owner.json("POST", &url, &[], None, 200).0["releaseId"],
+                next
+            );
+            assert_eq!(owner.resolve(&root, 200), *original.as_ref().unwrap());
+            owner.resolve(next, 200)
+        };
+        assert_eq!(
+            lock["files"]["base/pak000.pk4"]["artifactId"],
+            base_content["artifactId"]
+        );
+        assert_eq!(lock["releases"][&release]["version"], version);
+        assert_eq!(after, cas_bytes(&cas));
+        let logical: u64 = lock["files"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|f| f["size"].as_u64().unwrap())
+            .sum();
+        println!(
+            "dhewm3 {version}: base {}, logical {logical}, new unique CAS {}, reused {}",
+            data.len(),
+            after - before,
+            logical - (after - before)
+        );
+    }
 }
 
 fn installer_stream(

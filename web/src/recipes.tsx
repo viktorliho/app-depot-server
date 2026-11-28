@@ -182,24 +182,101 @@ function ComponentVersion({ appId, version }: { appId: string; version: string |
     <span>{version || 'Unversioned release'}</span></li>
 }
 
-function PublishedRecipe({ recipe, base, release }: { recipe: Recipe; base: string; release: Release }) {
+function PublishedRecipe({ recipe, base, release, canPublish, onChange }: { recipe: Recipe; base: string; release: Release; canPublish: boolean; onChange: () => void }) {
   const [platform, setPlatform] = useState(Object.keys(recipe.targets)[0])
-  const result = useResource(`recipe-lock:${base}:${platform}`, signal => read<Lock>(`${base}/lock?platform=${enc(platform)}`, signal))
+  const { state } = useAuth()
+  const csrf = state.session!.csrfToken
+  const result = useResource(`recipe-lock:${base}:${platform}`, async signal => {
+    const { value, response } = await apiRequest<Lock>(`${base}/lock?platform=${enc(platform)}`, { authenticated: true, signal })
+    return { lock: value, origin: response.headers.get('app-depot-lock-origin'), time: response.headers.get('app-depot-lock-time') }
+  })
+  type Update = { status: string; releaseId: string | null; lock: Lock }
+  const [update, setUpdate] = useState<Update | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<unknown>()
+  const [advanced, setAdvanced] = useState(false)
+  const provenance = useResource(`sources:${base}:${platform}:${advanced}`, signal => advanced ? read<unknown>(`${base}/provenance?platform=${enc(platform)}`,signal) : Promise.resolve(null))
+  const trackingPath = `${base}/tracking?platform=${enc(platform)}`
+  type Policy = { enabled: boolean; automaticPublication: boolean }
+  const tracking = useResource(trackingPath, signal => canPublish && release.state === 'Published'
+    ? read<{policy: Policy; status: string}>(trackingPath, signal) : Promise.resolve(null))
+  async function setPolicy(enabled: boolean, automaticPublication: boolean) {
+    setBusy(true); setError(undefined)
+    try {
+      await apiRequest(trackingPath, { method: 'PUT', csrf, authenticated: true, ...jsonBody({ enabled, automaticPublication }) })
+      tracking.retry()
+    } catch (err) { setError(err) } finally { setBusy(false) }
+  }
+  type Observed = { id: string; app: string; platform: string; title: string; status: string; detected: string | null; replacedAsset?: boolean }
+  const observations = useResource(`derived-sources:${base}:${platform}`, signal => state.session?.user.serverAdmin
+    ? read<Observed[]>('/admin/store/observations', signal) : Promise.resolve([]))
+  async function upstream(item: Observed, apply: boolean) {
+    setBusy(true); setError(undefined)
+    try {
+      await apiRequest(`/admin/store/${enc(item.id)}/${apply ? 'update' : 'check'}`, { method: 'POST', csrf, authenticated: true })
+      observations.retry()
+    } catch (err) { setError(err) } finally { setBusy(false) }
+  }
+  async function act(action: 'check' | 'prepare' | 'publish' | 'pin') {
+    setBusy(true); setError(undefined)
+    try {
+      if (action === 'pin') {
+        if (!window.confirm('Pin the current resolution for all targets? This permanently ends dynamic resolution for this release.')) return
+        await apiRequest(`${base}/pin`, { method: 'POST', authenticated: true, csrf })
+        result.retry()
+      } else if (action === 'publish' && (update?.releaseId || release.state === 'Draft')) {
+        const path = `/releases/${update?.releaseId ?? release.id}`
+        const { etag } = await resource<Release>(path)
+        await apiRequest(`${path}/publish`, { method: 'POST', authenticated: true, csrf, ifMatch: etag, idempotencyKey: idempotencyKey() })
+        if (update) setUpdate({ ...update, status: 'published' }); else onChange()
+      } else {
+        const { value } = await apiRequest<Update>(`${base}/update?platform=${enc(platform)}`, { method: action === 'prepare' ? 'POST' : 'GET', csrf, authenticated: true })
+        setUpdate(value)
+      }
+    } catch (err) { setError(err) } finally { setBusy(false) }
+  }
   return <>
-    <label>Installation target<select value={platform} onChange={event => setPlatform(event.target.value)}>
+    <label>Installation target<select value={platform} disabled={busy} onChange={event => { setPlatform(event.target.value); setUpdate(null); setError(undefined) }}>
       {Object.keys(recipe.targets).map(value => <option key={value} value={value}>{platformLabel(value)}</option>)}
     </select></label>
     <h3>Declared dependencies</h3>
     <ul className="compact-list">{Object.entries(recipe.dependencies).map(([alias, dependency]) => <DeclaredComponent key={alias} dependency={dependency} />)}</ul>
-    <h3>Currently resolved components</h3>
+    <h3>Resolved components</h3>
     {result.error ? <ProblemNotice error={result.error} retry={result.retry} /> : result.loading ? <LoadingState /> : <>
-      <ComponentSummary lock={result.value!} root={release.id} />
-      <LayoutPreview preview={{ files: Object.keys(result.value!.files), directories: result.value!.directories }} />
+      <p>{result.value?.origin === 'candidate' ? 'Validated candidate lock' : result.value?.origin === 'publication' ? 'Immutable publication lock' : result.value?.origin === 'operator-pin' ? 'Explicit post-publication pin' : 'Legacy dynamic resolution'}{result.value?.time && <> · {new Date(Number(result.value.time) * 1000).toLocaleString()}</>}</p>
+      <ComponentSummary lock={result.value!.lock} root={release.id} />
+      <LayoutPreview preview={{ files: Object.keys(result.value!.lock.files), directories: result.value!.lock.directories }} />
       <dl className="facts">
         <div><dt>Launch executable</dt><dd><code>{recipe.targets[platform].launch.path}</code></dd></div>
         <div><dt>Working directory</dt><dd>{recipe.targets[platform].launch.workingDirectory || 'Installation root'}</dd></div>
         {recipe.targets[platform].launch.arguments.length > 0 && <div><dt>Arguments</dt><dd><code>{JSON.stringify(recipe.targets[platform].launch.arguments)}</code></dd></div>}
       </dl>
+      <details onToggle={event => setAdvanced(event.currentTarget.open)}><summary>Component source details</summary>
+        {provenance.error ? <ProblemNotice error={provenance.error} /> : <pre>{JSON.stringify(provenance.value,null,2)}</pre>}
+      </details>
+      {canPublish && release.state === 'Draft' && <button disabled={busy} onClick={() => act('publish')}>Publish validated release</button>}
+      {release.state === 'Draft' && error !== undefined && <ProblemNotice error={error} />}
+      {canPublish && release.state === 'Published' && <section><h3>Component updates</h3>
+        {result.value?.origin === 'legacy-dynamic' ? <button disabled={busy} onClick={() => act('pin')}>Pin current resolution</button> :
+          <button disabled={busy} onClick={() => act('check')}>Check component releases</button>}
+        {update && <><p role="status">{{current: 'Up to date', available: 'Update available', prepared: 'Validated candidate', published: 'Published'}[update.status]}</p>
+          <ComponentSummary lock={update.lock} root={update.releaseId ?? release.id} />
+          {update.status === 'available' && <button disabled={busy} onClick={() => act('prepare')}>Prepare candidate</button>}
+          {update.status === 'prepared' && <button disabled={busy} onClick={() => act('publish')}>Publish validated release</button>}
+        </>}
+        {tracking.value && result.value?.origin !== 'legacy-dynamic' && <fieldset><legend>Update policy</legend>
+          <label><input type="checkbox" checked={tracking.value.policy.enabled} disabled={busy} onChange={e => setPolicy(e.target.checked, false)} />Check published components daily</label>
+          {tracking.value.policy.enabled && <label><input type="checkbox" checked={tracking.value.policy.automaticPublication} disabled={busy} onChange={e => setPolicy(true, e.target.checked)} />Automatically publish validated updates</label>}
+          {tracking.value.policy.enabled && <p>{tracking.value.status}</p>}
+        </fieldset>}
+        {observations.value?.filter(item => item.platform === platform && Object.values(recipe.dependencies).some(dep => dep.appId === item.app)).map(item =>
+          <div key={item.id}><h4>{item.title}</h4><p>{item.status} {item.detected}</p>{item.replacedAsset && <p>The upstream asset changed under the same tag.</p>}
+            <button disabled={busy} onClick={() => upstream(item, false)}>Check upstream</button>
+            {item.status === 'Update available' && <button disabled={busy} onClick={() => upstream(item, true)}>Acquire component update</button>}
+            <button disabled={busy} onClick={observations.retry}>Refresh status</button>
+          </div>)}
+        {error !== undefined && <ProblemNotice error={error} />}
+      </section>}
     </>}
   </>
 }
@@ -221,12 +298,17 @@ export function RecipeSection({ appId, release, editable, canPublish, onChange, 
   appId: string; release: Release; editable: boolean; canPublish: boolean; onChange: () => void; onSaved: (etag: string) => void
 }) {
   const base = `/releases/${release.id}/recipe`
-  const stored = useResource(base, signal => resource<Recipe | null>(base, signal))
+  const stored = useResource(base, async signal => {
+    const {value,response} = await apiRequest<Recipe | null>(base,{authenticated:true,signal})
+    const etag = response.headers.get('etag')
+    if (!etag || etag.startsWith('W/')) throw new Error('Missing release version validator')
+    return { value, etag, candidate: response.headers.get('app-depot-prepared-candidate') === 'true' }
+  })
   return <section className="panel recipe-panel"><h2>Installation recipe</h2>
     {stored.loading ? <LoadingState /> : stored.error ? <ProblemNotice error={stored.error} retry={stored.retry} /> :
-      editable ? <RecipeEditor appId={appId} base={base} release={release} canPublish={canPublish}
+      editable && !stored.value?.candidate ? <RecipeEditor appId={appId} base={base} release={release} canPublish={canPublish}
         saved={stored.value!} onChange={onChange} onSaved={onSaved} reload={stored.retry} /> :
-      stored.value?.value && <PublishedRecipe recipe={stored.value.value} base={base} release={release} />}
+      stored.value?.value && <PublishedRecipe onChange={onChange} canPublish={canPublish} recipe={stored.value.value} base={base} release={release} />}
   </section>
 }
 

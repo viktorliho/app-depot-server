@@ -19,18 +19,19 @@ def unique_fields(pairs):
     return result
 
 
-def validate(root=ROOT):
-    catalog = json.loads((root / "catalog.json").read_bytes(), object_pairs_hook=unique_fields)
+def schema_for(name):
     manifest = json.loads((ROOT / "schemas/user-data.json").read_text())
     Draft202012Validator.check_schema(manifest)
     registry = Registry().with_resource(manifest["$id"], Resource.from_contents(manifest))
-    for name in ("catalog", "recipe"):
-        schema = json.loads((ROOT / "schemas" / (name + ".json")).read_text())
-        Draft202012Validator.check_schema(schema)
-        if name == "catalog":
-            Draft202012Validator(schema).validate(catalog)
-        else:
-            recipe_schema = Draft202012Validator(schema, registry=registry)
+    schema = json.loads((ROOT / "schemas" / (name + ".json")).read_text())
+    Draft202012Validator.check_schema(schema)
+    return Draft202012Validator(schema, registry=registry)
+
+
+def validate(root=ROOT):
+    catalog = json.loads((root / "catalog.json").read_bytes(), object_pairs_hook=unique_fields)
+    recipe_schema = schema_for("recipe")
+    schema_for("catalog").validate(catalog)
     if catalog["schema"] != "StoreCatalogV1":
         raise ValueError("unsupported catalog")
     seen = set()
@@ -50,7 +51,7 @@ def validate(root=ROOT):
             if (not re.fullmatch(r"[0-9a-f]{64}", item["sha256"])
                     or not 0 < item["bytes"] <= 8 * 1024**3
                     or urlsplit(item["url"]).scheme != "https"
-                    or item["format"] not in {"7z", "iso9660", "tar.bz2", "zip", "raw", "dmg-hfs"}):
+                    or item["format"] not in {"7z", "iso9660", "tar.bz2", "tar.gz", "zip", "raw", "dmg-hfs"}):
                 raise ValueError(f"invalid component in {identity}")
         components = {c["name"] for c in recipe["components"]}
         targets = [b["platform"] for b in recipe["builds"]]
@@ -63,3 +64,9 @@ def validate(root=ROOT):
 if __name__ == "__main__":
     validate()
     validate(ROOT.parent / "v3")
+    schema = schema_for("recipe")
+    for candidate in sorted((ROOT.parent / "candidates").glob("*.json")):
+        recipe = json.loads(candidate.read_bytes(), object_pairs_hook=unique_fields)
+        schema.validate(recipe)
+        if recipe["id"] != candidate.stem:
+            raise ValueError(f"candidate identity mismatch: {candidate.name}")

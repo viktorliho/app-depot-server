@@ -1,15 +1,23 @@
 use crate::catalog::{etag, CatalogError};
 use app_depot_application::{may_read_catalog, Principal};
 use app_depot_domain::recipe::{self, Collision, Copy, Launch, RecipeError, RecipeV1, Selector};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::{Row, Sqlite, SqliteConnection, SqlitePool, Transaction};
 use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 
 const MAX_ENTRIES: usize = 50_000;
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Lock {
+    #[serde(skip)]
+    pub captured_at: Option<i64>,
+    #[serde(skip)]
+    pub published: bool,
+    #[serde(skip)]
+    pub pinned: bool,
+    #[serde(skip)]
+    pub candidate: bool,
     version: u32,
     app_id: String,
     release_id: String,
@@ -20,7 +28,7 @@ pub struct Lock {
     launch: Launch,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LockedRelease {
     app_id: String,
@@ -29,7 +37,7 @@ struct LockedRelease {
     artifacts: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct File {
     pub(crate) association_id: String,
@@ -179,7 +187,7 @@ pub async fn get(
     pool: &SqlitePool,
     actor: Option<&Principal>,
     id: &str,
-) -> Result<(Option<RecipeV1>, String), CatalogError> {
+) -> Result<(Option<RecipeV1>, String, bool), CatalogError> {
     let mut tx = pool.begin().await?;
     let anonymous = anonymous_enabled(&mut tx, actor).await?;
     let root = release(&mut tx, id).await?.ok_or(CatalogError::NotFound)?;
@@ -192,19 +200,17 @@ pub async fn get(
     if !actor.is_some_and(|actor| actor.may_manage(&root.owner)) {
         let recipe = recipe.as_ref().ok_or(RecipeError::Required)?;
         for platform in recipe.targets.keys() {
-            resolve(
-                &mut tx,
-                (actor, anonymous),
-                id,
-                &root,
-                recipe,
-                platform,
-                true,
-            )
-            .await?;
+            lock_in_tx(&mut tx, actor, id, platform).await?;
         }
     }
-    Ok((recipe, etag("release", id, root.etag_version)))
+    let candidate = !root.published
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM derived_candidates WHERE release_id=?)",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    Ok((recipe, etag("release", id, root.etag_version), candidate))
 }
 
 pub async fn put(
@@ -219,7 +225,14 @@ pub async fn put(
     if !root.derived || !actor.may_manage(&root.owner) {
         return Err(CatalogError::NotFound);
     }
-    if root.published {
+    if root.published
+        || sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM derived_candidates WHERE release_id=?)",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?
+    {
         return Err(CatalogError::ImmutableRelease);
     }
     if if_match.ok_or(CatalogError::PreconditionRequired)? != etag("release", id, root.etag_version)
@@ -235,6 +248,27 @@ pub async fn put(
         .await?;
     tx.commit().await?;
     Ok(etag("release", id, root.etag_version + 1))
+}
+
+pub async fn provenance(
+    pool: &SqlitePool,
+    actor: Option<&Principal>,
+    id: &str,
+    platform: &str,
+) -> Result<serde_json::Value, CatalogError> {
+    let mut tx = pool.begin().await?;
+    let lock = lock_in_tx(&mut tx, actor, id, platform).await?;
+    if lock.captured_at.is_none() {
+        return Ok(serde_json::json!({}));
+    }
+    let raw: String = sqlx::query_scalar(
+        "SELECT provenance_json FROM publication_locks WHERE release_id=? AND platform=?",
+    )
+    .bind(id)
+    .bind(platform)
+    .fetch_one(&mut *tx)
+    .await?;
+    Ok(serde_json::from_str(&raw)?)
 }
 
 pub async fn lock(
@@ -260,8 +294,46 @@ pub(crate) async fn lock_in_tx(
     {
         return Err(CatalogError::NotFound);
     }
+    if let Some(lock) = stored(conn, actor, anonymous, id, platform).await? {
+        return Ok(lock);
+    }
     let recipe = definition(conn, id).await?.ok_or(RecipeError::Required)?;
-    resolve(conn, (actor, anonymous), id, &root, &recipe, platform, true).await
+    let mut lock = resolve(conn, (actor, anonymous), id, &root, &recipe, platform, true).await?;
+    lock.published = root.published;
+    Ok(lock)
+}
+
+async fn stored(
+    conn: &mut SqliteConnection,
+    actor: Option<&Principal>,
+    anonymous: bool,
+    id: &str,
+    platform: &str,
+) -> Result<Option<Lock>, CatalogError> {
+    let Some((data, captured, origin)) = sqlx::query_as::<_, (String, i64, String)>(
+        "SELECT lock_json,captured_at,origin FROM publication_locks WHERE release_id=? AND platform=?",
+    )
+    .bind(id)
+    .bind(platform)
+    .fetch_optional(&mut *conn)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let mut lock: Lock = serde_json::from_str(&data)?;
+    for dependency in lock.releases.keys().filter(|k| k.as_str() != id) {
+        let row = release(conn, dependency)
+            .await?
+            .ok_or(RecipeError::Unavailable)?;
+        if !row.published || !may_read_catalog(actor, &row.owner, row.public, anonymous) {
+            return Err(RecipeError::Unavailable.into());
+        }
+    }
+    lock.captured_at = Some(captured);
+    lock.pinned = origin == "operator-pin";
+    lock.candidate = origin == "candidate";
+    lock.published = !lock.candidate;
+    Ok(Some(lock))
 }
 
 #[derive(Serialize)]
@@ -310,16 +382,348 @@ pub async fn preview(
     })
 }
 
+// Exclude only the identity of the new root. All transitive dependency IDs, file
+// identities, paths, modes and launch semantics participate in candidate review.
+fn plan_fingerprint(lock: &Lock) -> Result<String, CatalogError> {
+    use sha2::{Digest, Sha256};
+    let dependencies: BTreeMap<_, _> = lock
+        .releases
+        .iter()
+        .filter(|(id, _)| **id != lock.release_id)
+        .map(|(id, node)| (id, (&node.app_id, &node.dependencies, &node.artifacts)))
+        .collect();
+    let content = (
+        &lock.platform,
+        &lock.releases[&lock.release_id].dependencies,
+        dependencies,
+        &lock.files,
+        &lock.directories,
+        &lock.launch,
+    );
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&content)?)
+    ))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Candidate {
+    pub release_id: Option<String>,
+    pub status: &'static str,
+    pub lock: Lock,
+}
+
+pub async fn candidate(
+    pool: &SqlitePool,
+    actor: &Principal,
+    source: &str,
+    platform: &str,
+    prepare: bool,
+) -> Result<Candidate, CatalogError> {
+    let mut tx = pool
+        .begin_with(if prepare { "BEGIN IMMEDIATE" } else { "BEGIN" })
+        .await?;
+    let root = release(&mut tx, source)
+        .await?
+        .ok_or(CatalogError::NotFound)?;
+    if !root.derived || !root.published || !actor.may_manage(&root.owner) {
+        return Err(CatalogError::NotFound);
+    }
+    if prepare && !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM users WHERE id=? AND status='active' AND (server_admin OR (publish_permission AND id=?)))")
+        .bind(&actor.id).bind(&root.owner).fetch_one(&mut *tx).await? {return Err(CatalogError::Forbidden);}
+    let recipe = definition(&mut tx, source)
+        .await?
+        .ok_or(RecipeError::Required)?;
+    let lock = resolve(
+        &mut tx,
+        (Some(actor), false),
+        source,
+        &root,
+        &recipe,
+        platform,
+        true,
+    )
+    .await?;
+    let fingerprint = plan_fingerprint(&lock)?;
+    let baseline = stored(&mut tx, Some(actor), false, source, platform)
+        .await?
+        .ok_or(CatalogError::Conflict)?;
+    if plan_fingerprint(&baseline)? == fingerprint {
+        return Ok(Candidate {
+            release_id: Some(source.into()),
+            status: "current",
+            lock: baseline,
+        });
+    }
+    let template: String =
+        sqlx::query_scalar("SELECT template_id FROM derived_candidates WHERE release_id=?")
+            .bind(source)
+            .fetch_optional(&mut *tx)
+            .await?
+            .unwrap_or_else(|| source.into());
+    if let Some((id,state)) = sqlx::query_as::<_,(String,String)>("SELECT r.id,r.state FROM derived_candidates c JOIN releases r ON r.id=c.release_id WHERE c.template_id=? AND c.platform=? AND c.fingerprint=?")
+        .bind(&template).bind(platform).bind(&fingerprint).fetch_optional(&mut *tx).await? {
+        let existing = lock_in_tx(&mut tx,Some(actor),&id,platform).await?;
+        return Ok(Candidate{release_id:Some(id),status:if state=="Published" {"published"} else {"prepared"},lock:existing});
+    }
+    if !prepare {
+        return Ok(Candidate {
+            release_id: None,
+            status: "available",
+            lock,
+        });
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let version = lock.releases[source]
+        .dependencies
+        .values()
+        .filter_map(|dep| lock.releases[dep].version.as_deref())
+        .collect::<Vec<_>>()
+        .join(" + ");
+    sqlx::query("INSERT INTO releases(id,app_id,build_platform,version) VALUES(?,?,?,?)")
+        .bind(&id)
+        .bind(&root.app_id)
+        .bind(platform)
+        .bind(version)
+        .execute(&mut *tx)
+        .await?;
+    crate::catalog::create_initial_declaration(&mut tx, "Release", &id).await?;
+    let data: String = sqlx::query_scalar("SELECT r.data_json FROM declaration_documents d JOIN declaration_revisions r ON r.id=d.revision_id WHERE d.scope='Release' AND d.resource_id=?").bind(source).fetch_one(&mut *tx).await?;
+    let mut data: serde_json::Value = serde_json::from_str(&data)?;
+    data["appDepot"]["platforms"] = serde_json::json!([platform]);
+    crate::declarations::append(&mut tx, "Release", &id, &data).await?;
+    let mut recipe = recipe;
+    recipe.targets.retain(|p, _| p == platform);
+    let used: BTreeSet<_> = recipe.targets[platform]
+        .operations
+        .iter()
+        .map(|op| op.dependency.as_str())
+        .collect();
+    recipe
+        .dependencies
+        .retain(|name, _| used.contains(name.as_str()));
+    sqlx::query("INSERT INTO recipes(release_id,definition_json) VALUES(?,?)")
+        .bind(&id)
+        .bind(serde_json::to_string(&recipe)?)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO derived_candidates(release_id,app_id,template_id,platform,fingerprint) VALUES(?,?,?,?,?)")
+        .bind(&id).bind(&root.app_id).bind(template).bind(platform).bind(fingerprint).execute(&mut *tx).await?;
+    persist_locks(&mut tx, actor, &id, "candidate").await?;
+    let lock = lock_in_tx(&mut tx, Some(actor), &id, platform).await?;
+    tx.commit().await?;
+    Ok(Candidate {
+        release_id: Some(id),
+        status: "prepared",
+        lock,
+    })
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Tracking {
+    pub enabled: bool,
+    pub automatic_publication: bool,
+}
+
+pub async fn tracking(
+    pool: &SqlitePool,
+    actor: &Principal,
+    id: &str,
+    platform: &str,
+    update: Option<Tracking>,
+) -> Result<(Tracking, String), CatalogError> {
+    let mut tx = pool
+        .begin_with(if update.is_some() {
+            "BEGIN IMMEDIATE"
+        } else {
+            "BEGIN"
+        })
+        .await?;
+    let root = release(&mut tx, id).await?.ok_or(CatalogError::NotFound)?;
+    if !root.derived || !root.published || !actor.may_publish(&root.owner) {
+        return Err(CatalogError::NotFound);
+    }
+    if let Some(policy) = update {
+        if policy.enabled {
+            stored(&mut tx, Some(actor), false, id, platform)
+                .await?
+                .ok_or(CatalogError::Conflict)?;
+            sqlx::query("INSERT INTO derived_tracking(release_id,platform,actor,automatic) VALUES(?,?,?,?) ON CONFLICT(release_id,platform) DO UPDATE SET actor=excluded.actor,automatic=excluded.automatic,next_check=0,status='queued'")
+                .bind(id).bind(platform).bind(&actor.id).bind(policy.automatic_publication).execute(&mut *tx).await?;
+        } else {
+            sqlx::query("DELETE FROM derived_tracking WHERE release_id=? AND platform=?")
+                .bind(id)
+                .bind(platform)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    let data = sqlx::query_as::<_, (bool, String)>(
+        "SELECT automatic,status FROM derived_tracking WHERE release_id=? AND platform=?",
+    )
+    .bind(id)
+    .bind(platform)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(match data {
+        Some((automatic_publication, status)) => (
+            Tracking {
+                enabled: true,
+                automatic_publication,
+            },
+            status,
+        ),
+        None => (
+            Tracking {
+                enabled: false,
+                automatic_publication: false,
+            },
+            "disabled".into(),
+        ),
+    })
+}
+
+pub async fn observe_one(pool: &SqlitePool) -> Result<(), CatalogError> {
+    let item=sqlx::query("SELECT t.release_id,t.platform,t.automatic,u.id,u.username,u.status,u.server_admin,u.publish_permission FROM derived_tracking t JOIN users u ON u.id=t.actor WHERE next_check<=unixepoch() ORDER BY next_check,t.release_id,t.platform LIMIT 1")
+        .fetch_optional(pool).await?;
+    let Some(item) = item else { return Ok(()) };
+    let id: String = item.try_get("release_id")?;
+    let target: String = item.try_get("platform")?;
+    let actor = Principal {
+        id: item.try_get("id")?,
+        username: item.try_get("username")?,
+        server_admin: item.try_get("server_admin")?,
+        publish_permission: item.try_get("publish_permission")?,
+    };
+    let automatic: bool = item.try_get("automatic")?;
+    let result: Result<&str, CatalogError> = async {
+        if item.try_get::<&str, _>("status")? != "active" || !actor.may_create_app() {
+            return Err(CatalogError::Forbidden);
+        }
+        let item = candidate(pool, &actor, &id, &target, automatic).await?;
+        if automatic && item.status == "prepared" {
+            let candidate_id = item.release_id.ok_or(CatalogError::Conflict)?;
+            let (_, version) =
+                crate::catalog::get_release(pool, Some(&actor), &candidate_id).await?;
+            crate::catalog::publish_tracked(
+                pool,
+                &actor,
+                &id,
+                &target,
+                &candidate_id,
+                &etag("release", &candidate_id, version),
+            )
+            .await?;
+            return Ok("published");
+        }
+        Ok(item.status)
+    }
+    .await;
+    let status = match result {
+        Ok(status) => status,
+        Err(CatalogError::Forbidden | CatalogError::NotFound) => "permission required",
+        Err(_) => "component check failed",
+    };
+    sqlx::query("UPDATE derived_tracking SET next_check=unixepoch()+86400,status=? WHERE release_id=? AND platform=? AND actor=? AND automatic=?")
+        .bind(status).bind(id).bind(target).bind(actor.id).bind(automatic).execute(pool).await?;
+    Ok(())
+}
+
 pub(crate) async fn validate_publication(
     tx: &mut Transaction<'_, Sqlite>,
     actor: &Principal,
     id: &str,
 ) -> Result<(), CatalogError> {
+    if let Some(platform) = sqlx::query_scalar::<_, String>(
+        "SELECT platform FROM derived_candidates WHERE release_id=?",
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?
+    {
+        let lock = stored(tx, Some(actor), false, id, &platform)
+            .await?
+            .ok_or(RecipeError::Required)?;
+        if !lock.candidate {
+            return Err(CatalogError::Conflict);
+        }
+        sqlx::query("UPDATE publication_locks SET origin='publication', captured_at=unixepoch(), actor_id=? WHERE release_id=? AND origin='candidate'")
+            .bind(&actor.id).bind(id).execute(&mut **tx).await?;
+        return Ok(());
+    }
+    persist_locks(tx, actor, id, "publication").await
+}
+
+pub async fn pin_legacy(
+    pool: &SqlitePool,
+    actor: &Principal,
+    id: &str,
+) -> Result<(), CatalogError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let root = release(&mut tx, id).await?.ok_or(CatalogError::NotFound)?;
+    if !root.derived || !actor.may_publish(&root.owner) {
+        return Err(CatalogError::NotFound);
+    }
+    if !root.published {
+        return Err(CatalogError::Conflict);
+    }
+    let origin: Option<String> =
+        sqlx::query_scalar("SELECT origin FROM publication_locks WHERE release_id=? LIMIT 1")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    match origin.as_deref() {
+        None => persist_locks(&mut tx, actor, id, "operator-pin").await?,
+        Some("operator-pin") => (),
+        _ => return Err(CatalogError::Conflict),
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn persist_locks(
+    tx: &mut Transaction<'_, Sqlite>,
+    actor: &Principal,
+    id: &str,
+    origin: &str,
+) -> Result<(), CatalogError> {
     let root = release(tx, id).await?.ok_or(CatalogError::NotFound)?;
     let recipe = definition(tx, id).await?.ok_or(RecipeError::Required)?;
     recipe.validate()?;
     for platform in recipe.targets.keys() {
-        resolve(tx, (Some(actor), false), id, &root, &recipe, platform, true).await?;
+        let lock = resolve(tx, (Some(actor), false), id, &root, &recipe, platform, true).await?;
+        let expected: Option<String> =
+            sqlx::query_scalar("SELECT fingerprint FROM derived_candidates WHERE release_id=?")
+                .bind(id)
+                .fetch_optional(&mut **tx)
+                .await?;
+        if let Some(expected) = expected {
+            if plan_fingerprint(&lock)? != expected {
+                return Err(CatalogError::Conflict);
+            }
+        }
+        let mut provenance = BTreeMap::new();
+        for node in lock.releases.values() {
+            for association in node.artifacts.keys() {
+                let data: Option<String> = sqlx::query_scalar("SELECT json_extract(r.data_json,'$.appDepot.store') FROM declaration_documents d JOIN declaration_revisions r ON r.id=d.revision_id WHERE d.scope='Association' AND d.resource_id=?")
+                    .bind(association).fetch_optional(&mut **tx).await?.flatten();
+                if let Some(data) = data {
+                    provenance.insert(
+                        association,
+                        serde_json::from_str::<serde_json::Value>(&data)?,
+                    );
+                }
+            }
+        }
+        sqlx::query("INSERT INTO publication_locks(release_id,platform,definition_json,lock_json,origin,actor_id,provenance_json) VALUES(?,?,?,?,?,?,?)")
+            .bind(id).bind(platform).bind(serde_json::to_string(&recipe)?).bind(serde_json::to_string(&lock)?).bind(origin).bind(&actor.id).bind(serde_json::to_string(&provenance)?).execute(&mut **tx).await?;
+        for dep in lock.releases.keys().filter(|k| k.as_str() != id) {
+            sqlx::query("INSERT OR IGNORE INTO publication_dependencies(owner_release,dependency_release) VALUES(?,?)")
+                .bind(id).bind(dep).execute(&mut **tx).await?;
+        }
     }
     Ok(())
 }
@@ -357,6 +761,10 @@ async fn resolve(
         }
     }
     Ok(Lock {
+        captured_at: None,
+        pinned: false,
+        candidate: false,
+        published: false,
         version: 1,
         app_id: root.app_id.clone(),
         release_id: id.to_owned(),
@@ -366,6 +774,34 @@ async fn resolve(
         directories,
         launch: definition.targets[platform].launch.clone(),
     })
+}
+
+// Calculate the number of active derived nodes along the deepest frozen branch.
+// Memoization keeps shared subgraphs bounded by the lock graph size.
+fn frozen_depth<'a>(
+    id: &'a str,
+    nodes: &'a BTreeMap<String, LockedRelease>,
+    memo: &mut BTreeMap<&'a str, usize>,
+    remaining: usize,
+) -> Result<usize, RecipeError> {
+    if let Some(depth) = memo.get(id) {
+        return if *depth <= remaining {
+            Ok(*depth)
+        } else {
+            Err(RecipeError::Limit)
+        };
+    }
+    let node = nodes.get(id).ok_or(RecipeError::Unavailable)?;
+    if node.dependencies.is_empty() {
+        return Ok(0);
+    }
+    let budget = remaining.checked_sub(1).ok_or(RecipeError::Limit)?;
+    let mut depth = 1;
+    for dep in node.dependencies.values() {
+        depth = depth.max(1 + frozen_depth(dep, nodes, memo, budget)?);
+    }
+    memo.insert(id, depth);
+    Ok(depth)
 }
 
 struct Resolver<'a> {
@@ -497,12 +933,62 @@ impl Resolver<'_> {
                     if op.association_id.is_some() || op.association_label.is_some() {
                         return Err(RecipeError::Association.into());
                     }
-                    let child = definition(self.conn, &selected)
-                        .await?
-                        .ok_or(RecipeError::Required)?;
-                    Source::Tree(
-                        Box::pin(self.assembly(&selected, &dependency, &child, true)).await?,
+                    if let Some(child) = stored(
+                        self.conn,
+                        self.actor,
+                        self.anonymous,
+                        &selected,
+                        self.platform,
                     )
+                    .await?
+                    {
+                        frozen_depth(
+                            &selected,
+                            &child.releases,
+                            &mut BTreeMap::new(),
+                            16 - self.active.len(),
+                        )?;
+                        self.spend(child.files.len() + child.directories.len())?;
+                        for (rid, node) in child.releases {
+                            if self.active.contains(&node.app_id) {
+                                return Err(RecipeError::Cycle.into());
+                            }
+                            if self
+                                .selected
+                                .get(&node.app_id)
+                                .is_some_and(|old| old != &rid)
+                            {
+                                return Err(RecipeError::Conflict.into());
+                            }
+                            self.selected.insert(node.app_id.clone(), rid.clone());
+                            if self.selected.len() > 128 {
+                                return Err(RecipeError::Limit.into());
+                            }
+                            let entry = self.releases.entry(rid).or_insert_with(|| LockedRelease {
+                                app_id: node.app_id,
+                                version: node.version,
+                                dependencies: BTreeMap::new(),
+                                artifacts: BTreeMap::new(),
+                            });
+                            entry.dependencies.extend(node.dependencies);
+                            entry.artifacts.extend(node.artifacts);
+                        }
+                        Source::Tree(Layout {
+                            entries: child
+                                .directories
+                                .into_iter()
+                                .map(|p| (p, None))
+                                .chain(child.files.into_iter().map(|(p, f)| (p, Some(f))))
+                                .collect(),
+                        })
+                    } else {
+                        let child = definition(self.conn, &selected)
+                            .await?
+                            .ok_or(RecipeError::Required)?;
+                        Source::Tree(
+                            Box::pin(self.assembly(&selected, &dependency, &child, true)).await?,
+                        )
+                    }
                 } else {
                     self.artifact(&selected, op).await?
                 };

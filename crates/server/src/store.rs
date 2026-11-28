@@ -58,16 +58,17 @@ fn fetch(url: &str) -> Result<Vec<u8>, ApiError> {
 }
 
 fn bounded_curl(args: &[&str]) -> Result<Vec<u8>, ApiError> {
-    let mut child = Command::new("curl")
-        .args([
-            "--disable",
-            "--fail",
-            "--silent",
-            "--proto",
-            "=https",
-            "--max-time",
-            "20",
-        ])
+    curl_output(args, true)
+}
+
+fn curl_output(args: &[&str], fail_http: bool) -> Result<Vec<u8>, ApiError> {
+    let mut command = Command::new("curl");
+    command.arg("--disable");
+    if fail_http {
+        command.arg("--fail");
+    }
+    let mut child = command
+        .args(["--silent", "--proto", "=https", "--max-time", "20"])
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -578,6 +579,7 @@ struct Observation {
     platform: String,
     current_version: Option<String>,
     successful_check: Option<i64>,
+    replaced_asset: bool,
     #[serde(serialize_with = "serialize_progress")]
     progress: Option<String>,
     revision: i64,
@@ -619,7 +621,12 @@ async fn observed(
     admin(&state, &headers, false).await?;
     let rows = sqlx::query_as(
         "SELECT id,product,platform,progress,successful_check,(SELECT version FROM releases WHERE id=store_observations.release) current_version,json_extract(recipe,'$.title') title,json_extract(recipe,'$.revision') revision,
-                app,release,enabled,automatic,hours,status,last_check,detected,error,files_done,files_total,bytes_done,bytes_total
+                app,release,enabled,automatic,hours,status,last_check,detected,error,files_done,files_total,bytes_done,bytes_total,
+                EXISTS(SELECT 1 FROM json_each(json_extract(pending,'$[1]')) n JOIN json_each(validators) o ON n.key=o.key
+                    WHERE json_extract(n.value,'$.tag')=json_extract(o.value,'$.tag') AND
+                    (json_extract(n.value,'$.assetId') IS NOT json_extract(o.value,'$.assetId') OR
+                     json_extract(n.value,'$.sha256') IS NOT json_extract(o.value,'$.sha256') OR
+                     json_extract(n.value,'$.releaseId') IS NOT json_extract(o.value,'$.releaseId'))) replaced_asset
                 FROM store_observations WHERE source=? ORDER BY title",
     )
     .bind(&state.base)
@@ -668,7 +675,7 @@ async fn check(
     h: HeaderMap,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     admin(&s, &h, true).await?;
-    let result=sqlx::query("UPDATE store_observations SET status='Queued' WHERE source=? AND id=? AND status IN ('Queued','Current','Failed','Update available')").bind(&s.base).bind(&id).execute(&s.auth.pool).await.map_err(CatalogError::Sql)?;
+    let result=sqlx::query("UPDATE store_observations SET status='Queued',pending=CASE WHEN status='Update available' THEN NULL ELSE pending END WHERE source=? AND id=? AND status IN ('Queued','Current','Failed','Update available')").bind(&s.base).bind(&id).execute(&s.auth.pool).await.map_err(CatalogError::Sql)?;
     if result.rows_affected() == 0 {
         return Err(CatalogError::Conflict.into());
     }
@@ -696,26 +703,73 @@ struct Version {
     bytes: u64,
 }
 fn github_release(selector: &crate::store_prepare::ReleaseAsset) -> Result<Value, &'static str> {
+    fn read(url: &str) -> Result<Vec<u8>, &'static str> {
+        let mut data = curl_output(
+            &[
+                "--max-filesize",
+                &LIMIT.to_string(),
+                "--write-out",
+                "%{http_code}",
+                "--",
+                url,
+            ],
+            false,
+        )
+        .map_err(|_| "GitHub release discovery failed")?;
+        let length = data.len().checked_sub(3).ok_or("Invalid GitHub response")?;
+        match &data[length..] {
+            b"200" => {
+                data.truncate(length);
+                Ok(data)
+            }
+            b"403" | b"429" => Err("GitHub access or rate limit reached; retry later"),
+            b"404" => Err("GitHub release or repository unavailable"),
+            _ => Err("GitHub release service unavailable"),
+        }
+    }
+    let mut release = select_github_release(selector, read)?;
+    if release["assets"].as_array().is_some_and(|a| a.len() >= 30) {
+        let id = release["id"].as_u64().ok_or("Missing GitHub release ID")?;
+        let mut assets = Vec::new();
+        for page in 1..=5 {
+            let items: Vec<Value> = serde_json::from_slice(&read(&format!(
+                "https://api.github.com/repos/{}/releases/{id}/assets?per_page=100&page={page}",
+                selector.repository
+            ))?)
+            .map_err(|_| "Invalid GitHub asset list")?;
+            let complete = items.len() < 100;
+            assets.extend(items);
+            if complete {
+                release["assets"] = Value::Array(assets);
+                return Ok(release);
+            }
+        }
+        return Err("Release asset inventory exceeds discovery limit");
+    }
+    Ok(release)
+}
+
+fn select_github_release(
+    selector: &crate::store_prepare::ReleaseAsset,
+    mut read: impl FnMut(&str) -> Result<Vec<u8>, &'static str>,
+) -> Result<Value, &'static str> {
     let base = format!(
         "https://api.github.com/repos/{}/releases",
         selector.repository
     );
+    let single =
+        selector.tag.is_some() || (selector.previews && selector.include_prereleases.is_none());
     for page in 1..=4 {
-        let url = if selector.previews {
-            format!("{base}/latest")
-        } else {
-            format!("{base}?per_page=8&page={page}")
+        let url = match &selector.tag {
+            Some(tag) => format!("{base}/tags/{tag}"),
+            None if single => format!("{base}/latest"),
+            None => format!("{base}?per_page=8&page={page}"),
         };
-        let raw = fetch(&url).map_err(|_| "GitHub release discovery failed")?;
-        let document: Value =
-            serde_json::from_slice(&raw).map_err(|_| "Invalid GitHub release response")?;
-        let releases = if selector.previews {
-            vec![document]
+        let raw = read(&url)?;
+        let releases: Vec<Value> = if single {
+            vec![serde_json::from_slice(&raw).map_err(|_| "Invalid GitHub release response")?]
         } else {
-            document
-                .as_array()
-                .cloned()
-                .ok_or("Invalid GitHub release list")?
+            serde_json::from_slice(&raw).map_err(|_| "Invalid GitHub release list")?
         };
         let page_size = releases.len();
         for release in releases {
@@ -725,18 +779,100 @@ fn github_release(selector: &crate::store_prepare::ReleaseAsset) -> Result<Value
                 .ok_or("Invalid GitHub release tag")?
                 .to_ascii_lowercase();
             let preview = release["prerelease"] == true
-                || ["-rc", "preview", "beta", "alpha"]
+                || ["-rc", "_rc", "preview", "beta", "alpha"]
                     .iter()
                     .any(|marker| tag.contains(marker));
-            if release["draft"] != true && (selector.previews || !preview) {
+            if selector
+                .tag
+                .as_ref()
+                .is_some_and(|requested| release["tag_name"].as_str() != Some(requested))
+            {
+                return Err("Unexpected GitHub release tag");
+            }
+            if release["draft"] == false
+                && (selector.include_prereleases.unwrap_or(selector.previews) || !preview)
+            {
                 return Ok(release);
             }
         }
-        if page_size < 8 || selector.previews {
+        if page_size < 8 {
             break;
         }
     }
     Err("No compatible upstream release in the discovery window")
+}
+
+fn select_asset(
+    component: &mut crate::store_prepare::Component,
+    release: &Value,
+) -> Result<(String, Value), &'static str> {
+    let selector = component
+        .github
+        .as_ref()
+        .ok_or("Missing GitHub asset selector")?;
+    let tag = release["tag_name"]
+        .as_str()
+        .ok_or("Missing GitHub release tag")?;
+    let assets = release["assets"]
+        .as_array()
+        .ok_or("Missing GitHub release assets")?;
+    let mut matches = assets.iter().filter(|asset| {
+        asset["name"].as_str().is_some_and(|n| {
+            selector
+                .asset_template
+                .as_ref()
+                .is_none_or(|t| t.replace("{tag}", tag) == n)
+                && n.starts_with(&selector.prefix)
+                && n.ends_with(&selector.suffix)
+                && selector
+                    .exclude
+                    .as_ref()
+                    .is_none_or(|pattern| !n.contains(pattern))
+        })
+    });
+    let asset = matches.next().ok_or("Binary asset unavailable")?;
+    if matches.next().is_some() {
+        return Err("Ambiguous binary asset");
+    }
+    let url = asset["browser_download_url"]
+        .as_str()
+        .ok_or("Missing binary asset URL")?;
+    if !url.starts_with(&format!(
+        "https://github.com/{}/releases/download/",
+        selector.repository
+    )) {
+        return Err("Unexpected binary asset source");
+    }
+    let size = asset["size"].as_u64().ok_or("Missing upstream size")?;
+    let digest_source = match asset["digest"].as_str() {
+        Some(value) => {
+            component.sha256 = value
+                .strip_prefix("sha256:")
+                .ok_or("Unsupported upstream digest")?
+                .into();
+            "githubAssetDigest"
+        }
+        None if url == component.url && size == component.bytes => "catalogPin",
+        None => return Err("Missing upstream SHA-256 for discovered asset"),
+    };
+    let identity = json!({
+        "repository": selector.repository, "tag": tag,
+        "releaseId": release["id"].as_u64().ok_or("Missing upstream release ID")?,
+        "assetId": asset["id"].as_u64().ok_or("Missing upstream asset ID")?,
+        "name": asset["name"], "url": url, "size": size,
+        "sha256": component.sha256, "digestSource": digest_source,
+    });
+    component.url = url.into();
+    component.bytes = size;
+    Ok((tag.to_owned(), identity))
+}
+
+fn replaced_asset(old: &Value, new: &Value) -> bool {
+    old["tag"].is_string()
+        && old["tag"] == new["tag"]
+        && (old["assetId"] != new["assetId"]
+            || old["sha256"] != new["sha256"]
+            || old["releaseId"] != new["releaseId"])
 }
 
 fn discover(
@@ -780,43 +916,22 @@ fn discover(
         }
         if let Some(selector) = &component.github {
             let release = github_release(selector)?;
-            let tag = release["tag_name"]
-                .as_str()
-                .ok_or("Missing GitHub release tag")?;
-            let assets = release["assets"]
-                .as_array()
-                .ok_or("Missing GitHub release assets")?;
-            let mut matches = assets.iter().filter(|asset| {
-                asset["name"].as_str().is_some_and(|n| {
-                    n.starts_with(&selector.prefix)
-                        && n.ends_with(&selector.suffix)
-                        && selector
-                            .exclude
-                            .as_ref()
-                            .is_none_or(|pattern| !n.contains(pattern))
-                })
-            });
-            let asset = matches.next().ok_or("Patch asset unavailable")?;
-            if matches.next().is_some() {
-                return Err("Ambiguous patch asset");
+            let (tag, identity) = select_asset(component, &release)?;
+            if identity["digestSource"] == "catalogPin"
+                && previous
+                    .as_ref()
+                    .and_then(|p| p.get(&component.name))
+                    .is_some_and(|old| replaced_asset(old, &identity))
+            {
+                let staging = tempfile::tempdir_in(scratch)
+                    .map_err(|_| "Verification staging unavailable")?;
+                crate::store_prepare::download(component, &staging.path().join("verify"), |_| {})
+                    .map_err(|_| {
+                    "Replacement asset does not match the approved catalog pin or download failed"
+                })?;
             }
-            let url = asset["browser_download_url"]
-                .as_str()
-                .ok_or("Missing patch URL")?;
-            if !url.starts_with(&format!(
-                "https://github.com/{}/releases/download/",
-                selector.repository
-            )) {
-                return Err("Unexpected patch source");
-            }
-            component.url = url.into();
-            component.sha256 = asset["digest"]
-                .as_str()
-                .and_then(|v| v.strip_prefix("sha256:"))
-                .ok_or("Missing upstream SHA-256")?
-                .into();
-            component.bytes = asset["size"].as_u64().ok_or("Missing upstream size")?;
-            versions.push(tag.to_owned());
+            validators[&component.name] = identity;
+            versions.push(tag);
         }
         if let Some(url) = &component.discovery {
             let bytes = fetch(url).map_err(|_| "Upstream version discovery failed")?;
@@ -871,7 +986,7 @@ async fn run(s: &Store, r: sqlx::sqlite::SqliteRow) -> Result<(), String> {
     }
     let recipe: Recipe =
         serde_json::from_str(&r.get::<String, _>("recipe")).map_err(|_| "Invalid stored recipe")?;
-    let previous = r
+    let previous: Option<Value> = r
         .get::<Option<String>, _>("validators")
         .map(|v| serde_json::from_str(&v))
         .transpose()
@@ -883,6 +998,7 @@ async fn run(s: &Store, r: sqlx::sqlite::SqliteRow) -> Result<(), String> {
     let (recipe, validators) = if let Some(pending) = r.get::<Option<String>, _>("pending") {
         serde_json::from_str(&pending).map_err(|_| DB)?
     } else {
+        let previous = previous.clone();
         tokio::task::spawn_blocking(move || discover(recipe, previous, scratch.path()))
             .await
             .map_err(|_| "Discovery worker failed")??
@@ -905,12 +1021,19 @@ async fn run(s: &Store, r: sqlx::sqlite::SqliteRow) -> Result<(), String> {
     );
     let fingerprint = digest(&serde_json::to_vec(&inputs).map_err(|_| "Invalid build inputs")?);
     let app: Option<String> = r.get("app");
+    let replacement = recipe.components.iter().any(|c| {
+        previous
+            .as_ref()
+            .and_then(|p| p.get(&c.name))
+            .is_some_and(|old| replaced_asset(old, &validators[&c.name]))
+    });
     let status = if r.get::<Option<String>, _>("release").is_some()
+        && (!replacement || r.get::<bool, _>("apply_once"))
         && r.get::<Option<String>, _>("fingerprint").as_ref() == Some(&fingerprint)
     {
         "Current"
     } else if r.get::<Option<String>, _>("release").is_some()
-        && !r.get::<bool, _>("automatic")
+        && (replacement || !r.get::<bool, _>("automatic"))
         && !r.get::<bool, _>("apply_once")
     {
         "Update available"
@@ -922,7 +1045,7 @@ async fn run(s: &Store, r: sqlx::sqlite::SqliteRow) -> Result<(), String> {
     )
     .bind(&recipe.version)
     .bind(status)
-    .bind((status == "Preparing").then(|| json!([recipe, validators]).to_string()))
+    .bind((status != "Current").then(|| json!([recipe, validators]).to_string()))
     .bind(&s.base)
     .bind(&id)
     .execute(pool)
@@ -985,7 +1108,8 @@ async fn run(s: &Store, r: sqlx::sqlite::SqliteRow) -> Result<(), String> {
             new_app_name: recipe.title.clone(),
         },
     };
-    let metadata = association_metadata(&s.base, &recipe);
+    let mut metadata = association_metadata(&s.base, &recipe);
+    metadata["appDepot"]["store"]["upstreamIdentities"] = validators.clone();
     sqlx::query(
         "UPDATE store_observations SET progress=NULL,status='Importing' WHERE source=? AND id=?",
     )
@@ -1089,7 +1213,7 @@ pub(crate) async fn worker(s: Store, boundary: Arc<tokio::sync::RwLock<()>>) {
         let _guard = boundary.read().await;
         // Claim and read the same row atomically, including its pinned pending
         // inputs. A settings change or catalog adoption cannot race a stale SELECT.
-        let next=sqlx::query("UPDATE store_observations SET status='Checking',files_done=0,files_total=0,bytes_done=0,bytes_total=0,last_check=unixepoch(),error=NULL
+        let next=sqlx::query("UPDATE store_observations SET pending=CASE WHEN status='Update available' AND NOT apply_once THEN NULL ELSE pending END,status='Checking',files_done=0,files_total=0,bytes_done=0,bytes_total=0,last_check=unixepoch(),error=NULL
             WHERE (source,id)=(SELECT source,id FROM store_observations WHERE source=? AND
                 (status IN ('Queued','Checking','Preparing','Importing') OR (enabled AND last_check+3600*hours<=unixepoch()))
                 ORDER BY coalesce(last_check,0),id LIMIT 1)
@@ -1103,6 +1227,7 @@ pub(crate) async fn worker(s: Store, boundary: Arc<tokio::sync::RwLock<()>>) {
                     .bind(error).bind(&s.base).bind(id).execute(pool).await;
             }
         }
+        let _ = app_depot_infrastructure::recipes::observe_one(pool).await;
         drop(_guard);
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     }
@@ -1156,4 +1281,116 @@ pub fn router(
         ))
         .with_state(state.clone());
     Ok((router, state))
+}
+
+#[cfg(test)]
+mod github_discovery_tests {
+    use super::*;
+
+    #[test]
+    fn replacement_is_distinct_from_a_new_tag_or_unchanged_observation() {
+        let old = json!({"tag":"1.0","assetId":11,"releaseId":22,"sha256":"old"});
+        assert!(!replaced_asset(&old, &old));
+        for (field, value) in [
+            ("assetId", json!(12)),
+            ("releaseId", json!(23)),
+            ("sha256", json!("different")),
+        ] {
+            let mut changed = old.clone();
+            changed[field] = value;
+            assert!(replaced_asset(&old, &changed));
+            changed["tag"] = json!("1.1");
+            assert!(!replaced_asset(&old, &changed));
+        }
+    }
+    #[test]
+    #[ignore = "requires public GitHub Releases access; upstream may have moved since catalog review"]
+    fn reviewed_candidate_assets_resolve_live() {
+        for bytes in [
+            include_bytes!("../../../store/candidates/org.dhewm3.engine.json").as_slice(),
+            include_bytes!("../../../store/candidates/io.github.endless-sky.json").as_slice(),
+            include_bytes!("../../../store/candidates/net.openra.red-alert.json").as_slice(),
+        ] {
+            let product: Product = serde_json::from_slice(bytes).unwrap();
+            let mut component = product.components[0].clone();
+            let expected = component.sha256.clone();
+            let selector = component.github.as_mut().unwrap();
+            selector.tag = Some(product.builds[0].version.clone());
+            let release = github_release(selector).unwrap();
+            let (tag, identity) = select_asset(&mut component, &release).unwrap();
+            assert_eq!(component.sha256, expected);
+            println!(
+                "{} {tag}: asset {}, {}",
+                product.id, identity["assetId"], identity["digestSource"]
+            );
+        }
+    }
+
+    #[test]
+    fn asset_requires_unique_reviewed_binary_and_evidence_for_digest() {
+        let product: Value = serde_json::from_slice(include_bytes!(
+            "../../../store/candidates/org.dhewm3.engine.json"
+        ))
+        .unwrap();
+        let component: crate::store_prepare::Component =
+            serde_json::from_value(product["components"][0].clone()).unwrap();
+        let asset = json!({"id":123,"name":"dhewm3-1.5.5_Linux_amd64.tar.gz","browser_download_url":component.url,"size":component.bytes,"digest":null});
+        let mut release = json!({"id":42,"tag_name":"1.5.5","assets":[asset]});
+        assert_eq!(
+            select_asset(&mut component.clone(), &release).unwrap().1["digestSource"],
+            "catalogPin"
+        );
+        release["assets"][0]["digest"] = json!(format!("sha256:{}", component.sha256));
+        assert_eq!(
+            select_asset(&mut component.clone(), &release).unwrap().1["digestSource"],
+            "githubAssetDigest"
+        );
+        release["assets"][0]["digest"] = Value::Null;
+        release["assets"][0]["size"] = json!(7);
+        assert!(select_asset(&mut component.clone(), &release).is_err());
+        release["assets"] = json!([asset, asset]);
+        assert!(select_asset(&mut component.clone(), &release).is_err());
+        release["assets"] = json!([]);
+        assert!(select_asset(&mut component.clone(), &release).is_err());
+    }
+
+    #[test]
+    fn discovery_paginates_and_respects_stability_and_exact_tags() {
+        let mut selector: crate::store_prepare::ReleaseAsset = serde_json::from_value(json!({
+            "repository": "test/project", "prefix": "engine-", "suffix": ".zip", "previews": false
+        }))
+        .unwrap();
+        let preview = json!({"tag_name":"v2_RC1","draft":false,"prerelease":true});
+        let stable = json!({"tag_name":"v1","draft":false,"prerelease":false});
+        let mut pages = 0;
+        let release = select_github_release(&selector, |url| {
+            pages += 1;
+            assert!(url.ends_with(&format!("page={pages}")));
+            Ok(serde_json::to_vec(&if pages == 1 {
+                vec![preview.clone(); 8]
+            } else {
+                vec![stable.clone()]
+            })
+            .unwrap())
+        })
+        .unwrap();
+        assert_eq!(pages, 2);
+        assert_eq!(release, stable);
+        selector.include_prereleases = Some(true);
+        assert_eq!(
+            select_github_release(&selector, |_| Ok(serde_json::to_vec(
+                &vec![preview.clone()]
+            )
+            .unwrap()))
+            .unwrap(),
+            preview
+        );
+        selector.tag = Some("v1".into());
+        assert!(select_github_release(&selector, |url| {
+            assert!(url.ends_with("/tags/v1"));
+            Ok(serde_json::to_vec(&preview).unwrap())
+        })
+        .is_err());
+        assert!(select_github_release(&selector, |_| Err("rate limited")).is_err());
+    }
 }

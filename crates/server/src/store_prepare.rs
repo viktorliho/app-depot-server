@@ -51,9 +51,15 @@ pub struct Component {
 #[serde(deny_unknown_fields)]
 pub struct ReleaseAsset {
     pub repository: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_template: Option<String>,
     pub prefix: String,
     pub suffix: String,
     pub previews: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_prereleases: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclude: Option<String>,
 }
@@ -164,6 +170,23 @@ impl Recipe {
                                 && n.bytes()
                                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
                         })
+                        || g.tag.as_ref().is_some_and(|tag| {
+                            tag.is_empty()
+                                || tag.len() > 80
+                                || !tag.bytes().all(|b| {
+                                    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')
+                                })
+                                || matches!(tag.as_str(), "." | "..")
+                        })
+                        || g.asset_template.as_ref().is_some_and(|t| {
+                            let name = t.replace("{tag}", "v1");
+                            name.is_empty()
+                                || name.len() > 240
+                                || t.matches("{tag}").count() > 1
+                                || !name.bytes().all(|b| {
+                                    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')
+                                })
+                        })
                         || g.prefix.is_empty()
                         || g.suffix.is_empty()
                 })
@@ -174,7 +197,7 @@ impl Recipe {
                 || !(1..=8 * 1024u64.pow(3)).contains(&c.bytes)
                 || !matches!(
                     c.format.as_str(),
-                    "iso9660" | "dmg-hfs" | "7z" | "tar.bz2" | "zip" | "raw"
+                    "iso9660" | "dmg-hfs" | "7z" | "tar.bz2" | "tar.gz" | "zip" | "raw"
                 )
             {
                 return Err(invalid());
@@ -312,6 +335,7 @@ mod archive {
     unsafe extern "C" {
         fn archive_read_new() -> *mut c_void;
         fn archive_read_free(a: *mut c_void) -> c_int;
+        fn archive_read_support_filter_gzip(a: *mut c_void) -> c_int;
         fn archive_read_support_filter_bzip2(a: *mut c_void) -> c_int;
         fn archive_read_support_format_iso9660(a: *mut c_void) -> c_int;
         fn archive_read_support_format_tar(a: *mut c_void) -> c_int;
@@ -352,8 +376,15 @@ mod archive {
             }
             let enable = match format {
                 "iso9660" => archive_read_support_format_iso9660(a.0),
-                "tar.bz2" => {
-                    archive_read_support_filter_bzip2(a.0);
+                "tar.bz2" | "tar.gz" => {
+                    let filter = if format == "tar.gz" {
+                        archive_read_support_filter_gzip(a.0)
+                    } else {
+                        archive_read_support_filter_bzip2(a.0)
+                    };
+                    if filter != 0 {
+                        return Err(invalid());
+                    }
                     archive_read_support_format_tar(a.0)
                 }
                 "zip" => archive_read_support_format_zip(a.0),

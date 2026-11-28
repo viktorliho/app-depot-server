@@ -57,6 +57,7 @@ type Row = {
   lastCheck?: number
   successfulCheck?: number
   progress?: TaskProgress
+  replacedAsset?: boolean
   filesDone: number
   filesTotal: number
   bytesDone: number
@@ -521,6 +522,7 @@ export function StorePage() {
                           : '—'}
                       </p>
                     )}
+                    {r.replacedAsset && <p>Upstream replaced an asset under the same tag. Review the change before accepting this update.</p>}
                     {r.error && <p role="alert">{r.error}</p>}
                     {!active(r) && (
                       <button

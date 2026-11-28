@@ -863,6 +863,15 @@ async fn delete_resource(
     sqlx::query("INSERT INTO deletion_operations(id, owner_id, kind, target_id, status, physical_cleanup, created_at, updated_at) VALUES(?, ?, ?, ?, 'Accepted', 'Pending', ?, ?)")
         .bind(&operation_id).bind(&principal.id).bind(kind).bind(id).bind(time).bind(time).execute(&mut *tx).await?;
     for release_id in &release_ids {
+        if sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM publication_dependencies WHERE dependency_release=?)",
+        )
+        .bind(release_id)
+        .fetch_one(&mut *tx)
+        .await?
+        {
+            return Err(CatalogError::Conflict);
+        }
         let association_ids: Vec<String> =
             sqlx::query_scalar("SELECT id FROM associations WHERE release_id=? ORDER BY id")
                 .bind(release_id)
@@ -995,7 +1004,7 @@ pub async fn publish_release(
     release_id: &str,
     if_match: Option<&str>,
 ) -> Result<(Release, i64), CatalogError> {
-    publish_checked(pool, principal, key, release_id, if_match, false).await
+    publish_checked(pool, principal, key, release_id, if_match, false, None).await
 }
 
 pub async fn publish_store_release(
@@ -1005,7 +1014,28 @@ pub async fn publish_store_release(
     release_id: &str,
     if_match: Option<&str>,
 ) -> Result<(Release, i64), CatalogError> {
-    publish_checked(pool, principal, key, release_id, if_match, true).await
+    publish_checked(pool, principal, key, release_id, if_match, true, None).await
+}
+
+pub(crate) async fn publish_tracked(
+    pool: &SqlitePool,
+    actor: &Principal,
+    source: &str,
+    platform: &str,
+    id: &str,
+    tag: &str,
+) -> Result<(), CatalogError> {
+    publish_checked(
+        pool,
+        actor,
+        &format!("derived-auto-{id}"),
+        id,
+        Some(tag),
+        false,
+        Some((source, platform)),
+    )
+    .await?;
+    Ok(())
 }
 
 async fn publish_checked(
@@ -1015,12 +1045,17 @@ async fn publish_checked(
     release_id: &str,
     if_match: Option<&str>,
     require_admin: bool,
+    tracking: Option<(&str, &str)>,
 ) -> Result<(Release, i64), CatalogError> {
     if key.is_empty() || key.len() > 255 {
         return Err(CatalogError::Invalid);
     }
     let hash = input_hash(&(release_id, if_match))?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    if let Some((source, platform)) = tracking {
+        if !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM derived_tracking WHERE release_id=? AND platform=? AND automatic=1 AND actor=?)")
+            .bind(source).bind(platform).bind(&principal.id).fetch_one(&mut *tx).await? { return Err(CatalogError::Forbidden); }
+    }
     if require_admin
         && !sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM users WHERE id=? AND server_admin AND status='active')",
