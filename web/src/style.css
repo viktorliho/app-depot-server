@@ -325,3 +325,6 @@ td small { display: block; color: var(--muted); margin-top: 4px; }
 .store-build { border-top:1px solid var(--border);padding:.8rem 0; }
 
 .store-owned-title {display:flex;align-items:center;gap:1rem}.store-owned-title .store-cover {width:48px;height:64px;flex:none;object-fit:cover}
+
+.library-card h2 { margin: 0; overflow-wrap: anywhere; }
+.library-card .form-actions { margin-top: 1rem; }

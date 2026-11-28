@@ -521,7 +521,7 @@ try {
     await page.getByRole('heading', { name: 'Initial Admin setup' }).waitFor()
     if (await page.locator('.sidebar').count()) throw new Error('Setup displayed the authenticated sidebar')
     await page.getByLabel('Setup token').fill(setupToken)
-    await page.getByLabel('Password (at least 16 characters)').fill(password)
+    await page.getByLabel('Password (at least 15 characters)').fill(password)
     await page.getByRole('button', { name: 'Create Admin' }).click()
     await page.getByText('Admin created. Sign in with your new password.').waitFor()
   }
@@ -529,8 +529,8 @@ try {
   await page.getByLabel('Username').fill('admin')
   await page.getByLabel('Password').fill(password)
   await page.getByRole('button', { name: 'Sign in' }).click()
-  await page.getByRole('heading', { name: 'Server overview' }).waitFor()
-  await page.getByRole('heading', { name: 'No applications yet' }).first().waitFor()
+  await page.getByRole('heading', { name: 'My Library' }).waitFor()
+  await page.getByText('No matching applications.').first().waitFor()
   stage('checking Inbox, session and navigation')
   if (preview) {
     const build = await page.evaluate(async () => (await (await fetch('/api/v1/capabilities')).json()).build)
@@ -570,11 +570,11 @@ try {
     throw new Error('Inbox content did not survive Server restart')
   }
   await page.reload()
-  await page.getByRole('heading', { name: 'Server overview' }).waitFor()
+  await page.getByRole('heading', { name: 'My Library' }).waitFor()
   await page.getByRole('button', { name: 'Switch to dark theme' }).click()
   if (await page.locator('html').getAttribute('data-theme') !== 'dark') throw new Error('Dark theme did not activate')
   await page.reload()
-  await page.getByRole('heading', { name: 'Server overview' }).waitFor()
+  await page.getByRole('heading', { name: 'My Library' }).waitFor()
   if (await page.locator('html').getAttribute('data-theme') !== 'dark') throw new Error('Theme preference was not restored')
   await page.getByRole('button', { name: 'Switch to light theme' }).click()
   if (preview) {
@@ -593,7 +593,7 @@ try {
     if (await page.getByLabel('Artifact type').inputValue() !== 'BareTree') throw new Error('Artifact type did not follow browser Forward')
     await page.goto(`${base}apps`)
   }
-  await page.getByRole('navigation', { name: 'Server navigation' }).getByRole('link', { name: 'Applications' }).click()
+  await page.getByRole('navigation', { name: 'Server navigation' }).getByRole('link', { name: 'Manage applications' }).click()
   await page.getByRole('heading', { name: 'Applications', exact: true }).waitFor()
   await page.getByRole('heading', { name: 'No applications yet' }).waitFor()
   await page.getByRole('link', { name: 'Create application' }).first().click()
@@ -1544,7 +1544,7 @@ try {
   await page.getByRole('button', { name: 'Open navigation' }).focus()
   await page.keyboard.press('Enter')
   if (!(await page.getByRole('navigation', { name: 'Server navigation' }).isVisible())) throw new Error('Mobile navigation did not open by keyboard')
-  await page.getByRole('navigation', { name: 'Server navigation' }).getByRole('link', { name: 'Applications' }).click()
+  await page.getByRole('navigation', { name: 'Server navigation' }).getByRole('link', { name: 'Manage applications' }).click()
   await page.getByRole('heading', { name: 'Applications', exact: true }).waitFor()
   await page.setViewportSize({ width: 1280, height: 900 })
 
@@ -1765,6 +1765,58 @@ try {
     if (!change.ok) throw new Error(`Explorer visibility fixture update failed: ${change.status}`)
   }, { id: privateAppId, visibility })
   await setFixtureVisibility('Public')
+  await reader.goto(base)
+  const personalCard=reader.locator('article').filter({has:reader.locator(`a[href="/apps/${privateAppId}"]`)})
+  await personalCard.getByRole('button',{name:'Favorite'}).click()
+  await reader.getByLabel('Show',{exact:true}).selectOption('favorites')
+  await personalCard.getByRole('button',{name:'Hide',exact:true}).click()
+  await reader.getByLabel('Show',{exact:true}).selectOption('hidden')
+  await personalCard.getByRole('button',{name:'Restore to library'}).click()
+  await reader.getByLabel('Show',{exact:true}).selectOption('all')
+  await personalCard.waitFor()
+  await reader.goto(base+'account')
+  const deviceRequest = async () => {
+    return reader.evaluate(async deviceId => {
+      const response=await fetch('/api/v1/auth/quick-connect',{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({deviceId,name:'Acceptance handheld',platform:'Linux',clientType:'decky'})})
+      if(!response.ok)throw new Error('Could not initiate fixture pairing')
+      return response.json()
+    },randomUUID())
+  }
+  for (const approve of [false,true]) {
+    const pending=await deviceRequest()
+    await reader.getByLabel('Code shown on your device').fill(pending.userCode)
+    await reader.getByRole('button',{name:'Review device'}).click()
+    await reader.getByText('Connect Acceptance handheld (decky, Linux) to reader?').waitFor()
+    await reader.getByRole('button',{name:approve?'Approve':'Deny',exact:true}).click()
+    await reader.getByText(approve?'Device approved.':'Request denied.',{exact:true}).waitFor()
+    await new Promise(resolve=>setTimeout(resolve,5100))
+    const result=await reader.evaluate(async deviceSecret=>{
+      const reply=await fetch('/api/v1/auth/quick-connect/poll',{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({deviceSecret})})
+      return reply.json()
+    },pending.deviceSecret)
+    if(result.status!==(approve?'authorized':'denied'))throw new Error('Unexpected pairing result')
+  }
+  await reader.reload()
+  const paired=reader.locator('li').filter({hasText:'Acceptance handheld'})
+  await paired.getByRole('button',{name:'Revoke'}).click()
+  await paired.waitFor({state:'detached'})
+  await reader.goto(base)
+  await personalCard.waitFor()
+  const shots=process.env.APP_DEPOT_IDENTITY_SCREENSHOTS
+  if(shots){
+    await mkdir(shots,{recursive:true})
+    await reader.screenshot({path:join(shots,'library-desktop.png')})
+    await reader.setViewportSize({width:390,height:844})
+    await reader.waitForFunction(()=>document.querySelector('.sidebar').getBoundingClientRect().right<=1)
+    await reader.screenshot({path:join(shots,'library-mobile.png'),animations:'disabled'})
+    await reader.goto(base+'account')
+    await reader.getByRole('heading',{name:'My Devices'}).waitFor()
+    await reader.screenshot({path:join(shots,'account-mobile.png'),fullPage:true})
+    await reader.setViewportSize({width:1280,height:720})
+  }
+
   await reader.goto(restrictedUrl)
   await reader.getByRole('link', { name: 'Download original file' }).waitFor()
   if (await reader.getByRole('button', { name: 'Add entry point' }).count()) throw new Error('Unprivileged reader saw the add-entry-point action')
@@ -1773,7 +1825,7 @@ try {
   if (await entryEditor(reader).getByRole('button', { name: 'Save entry points' }).count()) throw new Error('Unprivileged reader saw an entry point write action')
   await setFixtureVisibility('Private')
   await reader.goto(base)
-  await reader.getByRole('heading', { name: 'Server overview' }).waitFor()
+  await reader.getByRole('heading', { name: 'My Library' }).waitFor()
   if (diagnosticRequests.length) throw new Error('Non-Admin browser requested protected diagnostics')
   if (await reader.getByRole('navigation', { name: 'Server administration' }).count()) throw new Error('Non-Admin sees administration navigation')
   await reader.goto(`${base}admin/users`)

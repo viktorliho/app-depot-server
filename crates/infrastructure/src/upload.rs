@@ -417,7 +417,7 @@ impl UploadPort for UploadAdapter {
         match &input.target {
             Target::NewApp { .. } => {
                 let grant: i64 = sqlx::query_scalar(
-                    "SELECT server_admin OR publish_permission FROM users WHERE id=?",
+                    "SELECT status='active' AND (server_admin OR publish_permission) FROM users WHERE id=?",
                 )
                 .bind(&principal.id)
                 .fetch_one(&mut *tx)
@@ -1065,6 +1065,15 @@ impl UploadPort for UploadAdapter {
                 return Err(UploadError::Retryable("prepared CAS claim missing".into()));
             }
         }
+        // Admission and publication can be separated by a long preparation job.
+        let current=sqlx::query("SELECT username,server_admin,publish_permission FROM users WHERE id=? AND status='active'")
+            .bind(&principal.id).fetch_optional(&mut *tx).await.map_err(db)?.ok_or(UploadError::Forbidden)?;
+        let principal = Principal {
+            id: principal.id.clone(),
+            username: current.get("username"),
+            server_admin: current.get("server_admin"),
+            publish_permission: current.get("publish_permission"),
+        };
         let (app_id, release_id) = match &session.public.target {
             Target::Release { release_id } => {
                 let row = sqlx::query("SELECT r.app_id, r.state, a.owner_id FROM releases r JOIN apps a ON a.id=r.app_id WHERE r.id=? AND a.kind='standard'")
@@ -1102,7 +1111,7 @@ impl UploadPort for UploadAdapter {
             }
             Target::NewApp { new_app_name } => {
                 let grant: i64 = sqlx::query_scalar(
-                    "SELECT server_admin OR publish_permission FROM users WHERE id=?",
+                    "SELECT status='active' AND (server_admin OR publish_permission) FROM users WHERE id=?",
                 )
                 .bind(&principal.id)
                 .fetch_one(&mut *tx)

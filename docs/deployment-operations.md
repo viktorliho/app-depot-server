@@ -62,7 +62,7 @@ The [Compose example](../compose.yaml) is intended for a TrueNAS SCALE 25.10.x *
 
 1. Create a dedicated local dataset, for example `/mnt/POOL/app-depot`, on storage that supports SQLite locking and the F2.2 durability guarantees. Avoid NFS and SMB for managed data. Grant the chosen application UID/GID (default `10001:10001`) read/write/create/delete access to this dataset. The application creates `production` and `inbox` as separate sibling directories; managed private directories remain owner-only. It never performs a recursive `chown`.
 2. Open Apps → Install via YAML. Paste `compose.yaml`, replace `/mnt/POOL/app-depot` with the actual dataset path, and change `APP_DEPOT_PORT` in the YAML or substitute a literal host port if the TrueNAS editor does not provide Compose variables. Ensure the selected host port is free. Keep one container and one persistent mount. Start the App.
-3. View the App's container logs and copy the 64-character token from the `initial_setup` event. On a trusted LAN open `http://TRUENAS_ADDRESS:8787/` (or the selected port). Enter the token and choose an Admin username and a password of at least 16 characters. Sign in. The token is never sent by a status API and becomes invalid after success. If setup was interrupted, restart the App and use the new token in its new startup log.
+3. View the App's container logs and copy the 64-character token from the `initial_setup` event. On a trusted LAN open `http://TRUENAS_ADDRESS:8787/` (or the selected port). Enter the token and choose an Admin username and a password of at least 15 characters. Sign in. The token is never sent by a status API and becomes invalid after success. If setup was interrupted, restart the App and use the new token in its new startup log.
 4. Restart the App once and verify that the existing Admin can still sign in, `GET /api/v1/setup` reports `required:false`, and `/api/v1/health/ready` reports `Ready`. Keep the whole dataset across image replacement. The `ops/session-key` file lives in it; do not delete it during an update.
 
 For Inbox, place a test file under the host dataset's `inbox` directory and open **Server → Import Sources** as Admin. Confirm the source is Available, then use **Import from server storage → App Depot Inbox**. The read-only Portal browser never uploads to or deletes from Inbox; use host filesystem access or a separately configured share to place files there. For a dedicated TrueNAS dataset, first create and permission that dataset on the host, then mount only it at `/data/inbox` in the App YAML (for example `/mnt/POOL/app-depot-inbox:/data/inbox`); a container restart applies the mount. A TrueNAS SMB share, if desired, must be created by the operator for that dedicated dataset or only the Inbox subdirectory. The App cannot create a dataset, ACL or share. An existing external dataset can instead remain a separate `APP_DEPOT_IMPORT_ROOTS` source with a read-only mount. Do not expose `/data/production` or the whole `/data` mount through SMB/NFS.
@@ -103,3 +103,37 @@ Manual target validation on TrueNAS SCALE 25.10.x: install from the YAML on a fr
 ## Store catalog and observed applications
 
 The Store uses the trusted HTTPS directory configured by APP_DEPOT_STORE_SOURCE or the official catalog in the Server repository. See [Store catalog](../store/README.md) for publication and compatibility. Catalog snapshots and observed application settings are persisted in SQLite. Imports are private initially. Prepared files pass through the existing upload coordinator, CAS and publication checks. Failed updates preserve the last published Release. Give the non-root Server temporary storage for downloads and extraction under the managed data root. Archive and InstallShield workers require the same Linux sandbox facilities as GOG extraction. Budget per job for up to 16 GiB of source components, 16 GiB of expanded input and 16 GiB of prepared output, in addition to ordinary upload staging and CAS. Verified source components are reused in a bounded 12 GiB cache for the lifetime of the Server process.
+
+### Local administrator recovery
+
+Stop the Server and use a one-off container with the same M16 image, existing
+data mount and service UID. Supply a UTF-8 password in a temporary owner-readable
+regular file on a protected mount. Pass its path to the Server executable:
+
+```sh
+app-depot-server recover-admin --data-root /data/app-depot --username admin --password-file /run/secrets/recovery-password
+```
+
+Use the actual managed data-root path from the deployment. For TrueNAS Custom Apps,
+stop the App and use the existing dataset mount and UID in the maintenance container.
+The command takes the exclusive production lock, enables the specified existing
+administrator, replaces the password verifier and revokes that account's interactive
+sessions and personal API token. Remove the temporary password file and restart the
+original App. No email or network authentication is involved.
+
+For an upgrade, inspect Users & Access. Older usernames outside the new ASCII
+policy or with a collision after trimming and case folding retain exact-spelling
+login. An administrator can rename each affected UUID to a distinct eligible
+name. For an offline diagnostic on a stopped test copy, run
+`SELECT id,username FROM users WHERE username_key IS NULL AND status!='deleted';`.
+No merge or ownership reassignment occurs. Historical account creation keys are
+retired. For a failed retry after upgrading, check the existing account and use
+a fresh key only for an intended new account.
+
+The immediate proxy peer must be explicitly trusted and must overwrite inbound
+forwarding headers or append the actual peer to X-Forwarded-For. Login throttles
+use the rightmost client address supplied by that trusted hop. In a chain this
+can group several users behind an intermediate proxy. Untrusted forwarding
+headers do not determine the source or secure-cookie setting. Security event
+history is retained in the catalog (most recent 2048 events). Offline operators
+can inspect event, timestamp, actor and subject IDs without credential material.

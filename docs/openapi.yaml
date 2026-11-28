@@ -9,6 +9,495 @@ security:
 - bearerAuth: []
 - cookieAuth: []
 paths:
+  /me:
+    get:
+      operationId: readMyIdentity
+      tags:
+      - Identity
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  serverId:
+                    type: string
+                    format: uuid
+                  userId:
+                    type: string
+                    format: uuid
+                  username:
+                    type: string
+                  displayName:
+                    type: string
+                  serverAdmin:
+                    type: boolean
+                  publishPermission:
+                    type: boolean
+                  session:
+                    type: object
+                    required:
+                    - kind
+                    properties:
+                      kind:
+                        enum:
+                        - browser
+                        - device
+                        - personalAccessToken
+                      id:
+                        type: string
+                      deviceId:
+                        type: string
+                        format: uuid
+                required:
+                - serverId
+                - userId
+                - username
+                - displayName
+                - serverAdmin
+                - publishPermission
+                - session
+                additionalProperties: false
+        default: { $ref: '#/components/responses/IdentityProblem' }
+  /me/library:
+    get:
+      operationId: readMyLibrary
+      tags:
+      - Identity
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - id
+                      - name
+                      - favorite
+                      - hidden
+                      - builds
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        name:
+                          type: string
+                        description:
+                          type: string
+                        favorite:
+                          type: boolean
+                        hidden:
+                          type: boolean
+                        builds:
+                          type: array
+                          items:
+                            type: object
+                required:
+                - items
+                additionalProperties: false
+        default: { $ref: '#/components/responses/IdentityProblem' }
+  /me/library/preferences:
+    get:
+      operationId: readLibraryPreferences
+      tags:
+      - Identity
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        appId:
+                          type: string
+                          format: uuid
+                        favorite:
+                          type: boolean
+                        hidden:
+                          type: boolean
+                      required:
+                      - appId
+                      - favorite
+                      - hidden
+                      additionalProperties: false
+                required:
+                - items
+                additionalProperties: false
+        default: { $ref: '#/components/responses/IdentityProblem' }
+  /me/library/preferences/{appId}:
+    put:
+      operationId: setLibraryPreferences
+      tags:
+      - Identity
+      responses:
+        '204':
+          description: Successful response
+        default: { $ref: '#/components/responses/IdentityProblem' }
+      parameters:
+      - in: path
+        name: appId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                favorite:
+                  type: boolean
+                hidden:
+                  type: boolean
+              required:
+              - favorite
+              - hidden
+              additionalProperties: false
+  /me/profile:
+    patch:
+      operationId: updateMyDisplayName
+      tags:
+      - Identity
+      responses:
+        '204':
+          description: Successful response
+        default: { $ref: '#/components/responses/IdentityProblem' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                displayName:
+                  type: string
+              required:
+              - displayName
+              additionalProperties: false
+  /me/password:
+    post:
+      operationId: changeMyPassword
+      tags:
+      - Identity
+      responses:
+        '204':
+          description: Successful response
+        default: { $ref: '#/components/responses/IdentityProblem' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                currentPassword:
+                  type: string
+                newPassword:
+                  type: string
+                  minLength: 15
+                  maxLength: 1024
+                  writeOnly: true
+                  description: Maximum 1024 UTF-8 bytes.
+              required:
+              - currentPassword
+              - newPassword
+              additionalProperties: false
+  /users/{user_id}/password:
+    post:
+      operationId: resetUserPassword
+      tags:
+      - Identity
+      responses:
+        '204':
+          description: Successful response
+        default: { $ref: '#/components/responses/IdentityProblem' }
+      parameters:
+      - in: path
+        name: user_id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                newPassword:
+                  type: string
+                  minLength: 15
+                  maxLength: 1024
+                  writeOnly: true
+                  description: Maximum 1024 UTF-8 bytes.
+              required:
+              - newPassword
+              additionalProperties: false
+  /me/sessions:
+    get:
+      operationId: listMySessions
+      tags:
+      - Identity
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - id
+                      - kind
+                      - current
+                      - lastActivity
+                      - expiresAt
+                required:
+                - items
+                additionalProperties: false
+        default: { $ref: '#/components/responses/IdentityProblem' }
+    delete:
+      operationId: revokeAllMyCredentials
+      tags:
+      - Identity
+      responses:
+        '204':
+          description: Successful response
+        default: { $ref: '#/components/responses/IdentityProblem' }
+  /me/sessions/{id}:
+    delete:
+      operationId: revokeMySession
+      tags:
+      - Identity
+      responses:
+        '204':
+          description: Successful response
+        default: { $ref: '#/components/responses/IdentityProblem' }
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+  /auth/device-sessions:
+    post:
+      operationId: signInDevice
+      tags: [Identity]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password, device]
+              additionalProperties: false
+              properties:
+                username: {type: string}
+                password: {type: string, writeOnly: true}
+                device:
+                  type: object
+                  required: [deviceId, name, clientType, platform]
+                  properties:
+                    deviceId: {type: string, format: uuid}
+                    name: {type: string}
+                    clientType: {type: string}
+                    platform: {type: string}
+      responses:
+        '200':
+          description: Newly issued device credential
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, sessionId, token]
+                properties:
+                  status: {const: authorized}
+                  sessionId: {type: string, format: uuid}
+                  token: {type: string}
+        '401': {description: Invalid credentials}
+        '429': {description: Authentication throttled}
+  /auth/quick-connect:
+    post:
+      operationId: startDeviceAuthorization
+      tags:
+      - Identity
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deviceSecret:
+                    type: string
+                  userCode:
+                    type: string
+                  expiresIn:
+                    type: integer
+                  interval:
+                    type: integer
+                  verificationPath:
+                    type: string
+                required:
+                - deviceSecret
+                - userCode
+                - expiresIn
+                - interval
+                - verificationPath
+                additionalProperties: false
+        default: { $ref: '#/components/responses/IdentityProblem' }
+      security:
+      - {}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                deviceId:
+                  type: string
+                  format: uuid
+                name:
+                  type: string
+                clientType:
+                  type: string
+                platform:
+                  type: string
+              required:
+              - deviceId
+              - name
+              - clientType
+              - platform
+              additionalProperties: false
+  /auth/quick-connect/preview:
+    post:
+      operationId: inspectDeviceAuthorization
+      tags:
+      - Identity
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  clientType:
+                    type: string
+                  platform:
+                    type: string
+                  account:
+                    type: string
+                required:
+                - name
+                - clientType
+                - platform
+                - account
+                additionalProperties: false
+        default: { $ref: '#/components/responses/IdentityProblem' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code:
+                  type: string
+              required:
+              - code
+              additionalProperties: false
+  /auth/quick-connect/decision:
+    post:
+      operationId: decideDeviceAuthorization
+      tags:
+      - Identity
+      responses:
+        '204':
+          description: Successful response
+        default: { $ref: '#/components/responses/IdentityProblem' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code:
+                  type: string
+                approve:
+                  type: boolean
+              required:
+              - code
+              - approve
+              additionalProperties: false
+  /auth/quick-connect/poll:
+    post:
+      operationId: pollDeviceAuthorization
+      tags:
+      - Identity
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                properties:
+                  status:
+                    enum:
+                    - pending
+                    - denied
+                    - authorized
+                  token:
+                    type: string
+                  sessionId:
+                    type: string
+                    format: uuid
+        default: { $ref: '#/components/responses/IdentityProblem' }
+      security:
+      - {}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                deviceSecret:
+                  type: string
+              required:
+              - deviceSecret
+              additionalProperties: false
   /health/live:
     get:
       operationId: getLiveness
@@ -1212,6 +1701,38 @@ paths:
       - bearerAuth: []
       - cookieAuth: []
   /users/{user_id}:
+    delete:
+      operationId: deleteUserAccount
+      tags:
+      - Identity
+      responses:
+        '204':
+          description: Successful response
+        default: { $ref: '#/components/responses/IdentityProblem' }
+      parameters:
+      - in: path
+        name: user_id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: header
+        name: If-Match
+        required: true
+        schema: {type: string}
+        description: Current strong user ETag
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                confirmUsername:
+                  type: string
+              required:
+              - confirmUsername
+              additionalProperties: false
     get:
       operationId: getUser
       tags:
@@ -5779,6 +6300,11 @@ paths:
       - cookieAuth: []
 components:
   responses:
+    IdentityProblem:
+      description: Validation, authorization, conflict, expiry or rate limit error
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
     InvalidRequest:
       description: Invalid request
       content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
@@ -5927,7 +6453,7 @@ components:
           maxLength: 255
         password:
           type: string
-          minLength: 16
+          minLength: 15
           maxLength: 1024
       required: [token, username, password]
       additionalProperties: false
@@ -7779,6 +8305,14 @@ components:
     User:
       type: object
       properties:
+        displayName:
+          type: string
+        status:
+          type: string
+        activeSessions:
+          type: integer
+        lastAdmin:
+          type: boolean
         id:
           type: string
           format: uuid
@@ -7802,7 +8336,8 @@ components:
           minLength: 1
         password:
           type: string
-          minLength: 1
+          minLength: 15
+          maxLength: 1024
         publishPermission:
           type: boolean
       required:
@@ -7812,6 +8347,12 @@ components:
     UserPatch:
       type: object
       properties:
+        displayName:
+          type: string
+        username:
+          type: string
+        enabled:
+          type: boolean
         publishPermission:
           type: boolean
         serverAdmin:
@@ -7861,6 +8402,7 @@ components:
     Capabilities:
       type: object
       properties:
+        serverId: {type: string, format: uuid}
         apiVersion:
           type: string
         recipeVersions:

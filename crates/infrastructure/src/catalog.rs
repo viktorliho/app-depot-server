@@ -137,11 +137,12 @@ pub async fn create_app(
     if !principal.may_create_app() {
         return Err(CatalogError::Forbidden);
     }
-    let permission: i64 =
-        sqlx::query_scalar("SELECT server_admin OR publish_permission FROM users WHERE id=?")
-            .bind(&principal.id)
-            .fetch_one(&mut *tx)
-            .await?;
+    let permission: i64 = sqlx::query_scalar(
+        "SELECT status='active' AND (server_admin OR publish_permission) FROM users WHERE id=?",
+    )
+    .bind(&principal.id)
+    .fetch_one(&mut *tx)
+    .await?;
     if permission == 0 {
         return Err(CatalogError::Forbidden);
     }
@@ -985,11 +986,42 @@ pub async fn publish_release(
     release_id: &str,
     if_match: Option<&str>,
 ) -> Result<(Release, i64), CatalogError> {
+    publish_checked(pool, principal, key, release_id, if_match, false).await
+}
+
+pub async fn publish_store_release(
+    pool: &SqlitePool,
+    principal: &Principal,
+    key: &str,
+    release_id: &str,
+    if_match: Option<&str>,
+) -> Result<(Release, i64), CatalogError> {
+    publish_checked(pool, principal, key, release_id, if_match, true).await
+}
+
+async fn publish_checked(
+    pool: &SqlitePool,
+    principal: &Principal,
+    key: &str,
+    release_id: &str,
+    if_match: Option<&str>,
+    require_admin: bool,
+) -> Result<(Release, i64), CatalogError> {
     if key.is_empty() || key.len() > 255 {
         return Err(CatalogError::Invalid);
     }
     let hash = input_hash(&(release_id, if_match))?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    if require_admin
+        && !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM users WHERE id=? AND server_admin AND status='active')",
+        )
+        .bind(&principal.id)
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        return Err(CatalogError::Forbidden);
+    }
     let retired: i64 = sqlx::query_scalar("SELECT count(*) FROM idempotency_tombstones WHERE principal_id=? AND action='PublishRelease' AND key=?")
         .bind(&principal.id).bind(key).fetch_one(&mut *tx).await?;
     if retired != 0 {
@@ -1011,7 +1043,8 @@ pub async fn publish_release(
         return Err(CatalogError::Forbidden);
     }
     let grant: i64 =
-        sqlx::query_scalar("SELECT server_admin OR publish_permission FROM users WHERE id=?")
+        sqlx::query_scalar("SELECT status='active' AND (server_admin OR (publish_permission AND id=?)) FROM users WHERE id=?")
+            .bind(&owner)
             .bind(&principal.id)
             .fetch_one(&mut *tx)
             .await?;

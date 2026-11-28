@@ -20,8 +20,29 @@ use serde::{Deserialize, Serialize};
 pub struct UserRecord {
     pub id: String,
     pub username: String,
+    pub display_name: String,
+    pub status: String,
+    pub active_sessions: i64,
+    pub last_admin: bool,
     pub server_admin: bool,
     pub publish_permission: bool,
+}
+
+const USER_DETAILS:&str="SELECT id,username,display_name,status,server_admin,publish_permission,etag_version,
+ (SELECT count(*) FROM browser_sessions b WHERE b.user_id=users.id AND b.expires_at>unixepoch() AND b.last_seen>unixepoch()-86400)+
+ (SELECT count(*) FROM device_sessions d WHERE d.user_id=users.id AND d.expires_at>unixepoch() AND d.last_seen>unixepoch()-15552000) AS active_sessions,
+ (server_admin AND status='active' AND (SELECT count(*) FROM users WHERE status='active' AND server_admin)=1) AS last_admin FROM users WHERE status!='deleted'";
+fn user_record(row: &sqlx::sqlite::SqliteRow) -> UserRecord {
+    UserRecord {
+        id: row.get("id"),
+        username: row.get("username"),
+        display_name: row.get("display_name"),
+        status: row.get("status"),
+        server_admin: row.get("server_admin"),
+        publish_permission: row.get("publish_permission"),
+        active_sessions: row.get("active_sessions"),
+        last_admin: row.get("last_admin"),
+    }
 }
 
 pub async fn list_users(
@@ -31,19 +52,10 @@ pub async fn list_users(
     if !actor.server_admin {
         return Err(CatalogError::Forbidden);
     }
-    let rows =
-        sqlx::query("SELECT id, username, server_admin, publish_permission FROM users ORDER BY id")
-            .fetch_all(pool)
-            .await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| UserRecord {
-            id: row.get("id"),
-            username: row.get("username"),
-            server_admin: row.get::<i64, _>("server_admin") != 0,
-            publish_permission: row.get::<i64, _>("publish_permission") != 0,
-        })
-        .collect())
+    let rows = sqlx::query(&format!("{USER_DETAILS} ORDER BY id"))
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.iter().map(user_record).collect())
 }
 
 pub async fn get_user(
@@ -54,22 +66,82 @@ pub async fn get_user(
     if !actor.server_admin {
         return Err(CatalogError::Forbidden);
     }
-    let row = sqlx::query(
-        "SELECT id, username, server_admin, publish_permission, etag_version FROM users WHERE id=?",
+    let row = sqlx::query(&format!("{USER_DETAILS} AND id=?"))
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or(CatalogError::NotFound)?;
+    Ok((user_record(&row), row.get("etag_version")))
+}
+
+pub fn canonical_login(name: &str) -> Option<String> {
+    let name = name.trim();
+    (!name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)))
+    .then(|| name.to_ascii_lowercase())
+}
+async fn name_in_use(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    key: &str,
+    except: &str,
+) -> Result<bool, sqlx::Error> {
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE username_key=? AND id!=?)",
     )
-    .bind(id)
-    .fetch_optional(pool)
+    .bind(key)
+    .bind(except)
+    .fetch_one(&mut **tx)
     .await?
-    .ok_or(CatalogError::NotFound)?;
-    Ok((
-        UserRecord {
-            id: row.get("id"),
-            username: row.get("username"),
-            server_admin: row.get::<i64, _>("server_admin") != 0,
-            publish_permission: row.get::<i64, _>("publish_permission") != 0,
-        },
-        row.get("etag_version"),
-    ))
+    {
+        return Ok(true);
+    }
+    let legacy = sqlx::query_scalar::<_, String>(
+        "SELECT username FROM users WHERE username_key IS NULL AND status!='deleted' AND id!=?",
+    )
+    .bind(except)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(legacy
+        .iter()
+        .any(|name| canonical_login(name).as_deref() == Some(key)))
+}
+pub fn valid_password(password: &str) -> bool {
+    password.len() <= 1024 && password.chars().count() >= 15
+}
+
+static HASH_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+pub async fn password_hash(password: &str) -> Result<String, StorageError> {
+    if !valid_password(password) {
+        return Err(StorageError::InvalidRoot("password policy"));
+    }
+    let permit = HASH_SLOTS.acquire().await.expect("permanent semaphore");
+    let password = password.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        Argon2::default()
+            .hash_password(password.as_bytes(), &SaltString::generate(&mut OsRng))
+            .map(|h| h.to_string())
+            .map_err(|_| StorageError::InvalidRoot("password hashing failed"))
+    })
+    .await
+    .map_err(|_| StorageError::InvalidRoot("password worker failed"))?
+}
+pub async fn event(
+    pool: &SqlitePool,
+    kind: &str,
+    actor: Option<&str>,
+    subject: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("INSERT INTO security_events(event,actor,subject) VALUES(?,?,?)")
+        .bind(kind)
+        .bind(actor)
+        .bind(subject)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 pub async fn create_user(
@@ -83,89 +155,151 @@ pub async fn create_user(
     if !actor.server_admin {
         return Err(CatalogError::Forbidden);
     }
-    if key.is_empty()
-        || key.len() > 255
-        || username.is_empty()
-        || username.len() > 255
-        || password.is_empty()
-        || password.len() > 1024
-    {
+    let normalized = canonical_login(username).ok_or(CatalogError::Invalid)?;
+    let username = username.trim();
+    if key.is_empty() || key.len() > 255 {
         return Err(CatalogError::Invalid);
     }
-    let input_hash = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&(
-            username,
-            password,
-            publish_permission
-        ))?)
-    );
-    let mut tx = pool.begin().await?;
+    if !valid_password(password) {
+        return Err(CatalogError::Invalid);
+    }
+    let input_hash = hash_secret(&serde_json::to_string(&(username, publish_permission))?);
+    let password_hash = password_hash(password)
+        .await
+        .map_err(|_| CatalogError::Storage)?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE id=? AND server_admin AND status='active')",
+    )
+    .bind(&actor.id)
+    .fetch_one(&mut *tx)
+    .await?
+    {
+        return Err(CatalogError::Forbidden);
+    }
+    if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM idempotency_tombstones WHERE principal_id=? AND action='CreateUser' AND key=?)").bind(&actor.id).bind(key).fetch_one(&mut *tx).await?{
+        return Err(CatalogError::IdempotencyConflict);
+    }
     if let Some(row) = sqlx::query("SELECT input_hash, result_json FROM idempotency_bindings WHERE principal_id=? AND action='CreateUser' AND key=?")
         .bind(&actor.id).bind(key).fetch_optional(&mut *tx).await? {
         if row.get::<String, _>("input_hash") != input_hash { return Err(CatalogError::IdempotencyConflict); }
         return Ok(serde_json::from_str(&row.get::<String, _>("result_json"))?);
     }
-    let existing: i64 = sqlx::query_scalar("SELECT count(*) FROM users WHERE username=?")
-        .bind(username)
-        .fetch_one(&mut *tx)
-        .await?;
-    if existing != 0 {
+    if name_in_use(&mut tx, &normalized, "").await? {
         return Err(CatalogError::Conflict);
     }
-    let salt = SaltString::generate(&mut OsRng);
-    let password_hash = Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
-        .map_err(|_| CatalogError::Invalid)?
-        .to_string();
+
     let user = UserRecord {
         id: Uuid::new_v4().to_string(),
         username: username.into(),
+        display_name: username.into(),
+        status: "active".into(),
+        active_sessions: 0,
+        last_admin: false,
         server_admin: false,
         publish_permission,
     };
-    sqlx::query("INSERT INTO users(id, username, password_hash, server_admin, publish_permission) VALUES(?, ?, ?, 0, ?)")
-        .bind(&user.id).bind(username).bind(password_hash).bind(publish_permission as i64).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO users(id, username, password_hash, server_admin, publish_permission,username_key,display_name,created_at,modified_at) VALUES(?, ?, ?, 0, ?,?,?,unixepoch(),unixepoch())")
+        .bind(&user.id).bind(username).bind(password_hash).bind(publish_permission as i64).bind(normalized).bind(username).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO idempotency_bindings(principal_id, action, key, input_hash, result_id, result_json, created_at) VALUES(?, 'CreateUser', ?, ?, ?, ?, ?)")
         .bind(&actor.id).bind(key).bind(input_hash).bind(&user.id).bind(serde_json::to_string(&user)?).bind(now()).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO security_events(event,actor,subject) VALUES('account_created',?,?)")
+        .bind(&actor.id)
+        .bind(&user.id)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(user)
 }
 
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserChanges {
+    pub publish_permission: Option<bool>,
+    pub server_admin: Option<bool>,
+    pub username: Option<String>,
+    pub display_name: Option<String>,
+    pub enabled: Option<bool>,
+}
 pub async fn patch_user(
     pool: &SqlitePool,
     actor: &Principal,
     id: &str,
     if_match: Option<&str>,
-    publish: Option<bool>,
-    admin: Option<bool>,
+    changes: UserChanges,
 ) -> Result<(UserRecord, i64), CatalogError> {
     if !actor.server_admin {
         return Err(CatalogError::Forbidden);
     }
     let validator = if_match.ok_or(CatalogError::PreconditionRequired)?;
-    let mut tx = pool.begin().await?;
-    let row = sqlx::query(
-        "SELECT username, server_admin, publish_permission, etag_version FROM users WHERE id=?",
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE id=? AND server_admin AND status='active')",
     )
-    .bind(id)
-    .fetch_optional(&mut *tx)
+    .bind(&actor.id)
+    .fetch_one(&mut *tx)
     .await?
-    .ok_or(CatalogError::NotFound)?;
+    {
+        return Err(CatalogError::Forbidden);
+    }
+    let row=sqlx::query("SELECT username,username_key,display_name,status,server_admin,publish_permission,etag_version FROM users WHERE id=? AND status!='deleted'").bind(id).fetch_optional(&mut *tx).await?.ok_or(CatalogError::NotFound)?;
     let version: i64 = row.get("etag_version");
     if validator != etag("user", id, version) {
         return Err(CatalogError::StaleEtag);
     }
-    let user = UserRecord {
-        id: id.into(),
-        username: row.get("username"),
-        server_admin: admin.unwrap_or(row.get::<i64, _>("server_admin") != 0),
-        publish_permission: publish.unwrap_or(row.get::<i64, _>("publish_permission") != 0),
+    let (username, key) = if let Some(name) = changes.username {
+        let key = canonical_login(&name).ok_or(CatalogError::Invalid)?;
+        if name_in_use(&mut tx, &key, id).await? {
+            return Err(CatalogError::Conflict);
+        }
+        (name.trim().to_owned(), Some(key))
+    } else {
+        (row.get("username"), row.get("username_key"))
     };
-    sqlx::query("UPDATE users SET server_admin=?, publish_permission=?, etag_version=etag_version+1 WHERE id=?")
-        .bind(user.server_admin as i64).bind(user.publish_permission as i64).bind(id).execute(&mut *tx).await?;
+    let display_name = changes
+        .display_name
+        .unwrap_or_else(|| row.get("display_name"));
+    if display_name.trim().is_empty()
+        || display_name.len() > 256
+        || display_name.chars().any(char::is_control)
+    {
+        return Err(CatalogError::Invalid);
+    }
+    let status = changes
+        .enabled
+        .map(|enabled| if enabled { "active" } else { "disabled" }.to_owned())
+        .unwrap_or_else(|| row.get("status"));
+    let admin = changes.server_admin.unwrap_or(row.get("server_admin"));
+    let publish = changes
+        .publish_permission
+        .unwrap_or(row.get("publish_permission"));
+    let result=sqlx::query("UPDATE users SET username=?,username_key=?,display_name=?,status=?,server_admin=?,publish_permission=?,etag_version=etag_version+1,modified_at=unixepoch() WHERE id=?")
+ .bind(&username).bind(key).bind(display_name.trim()).bind(&status).bind(admin).bind(publish).bind(id).execute(&mut *tx).await;
+    if let Err(err) = result {
+        if err
+            .as_database_error()
+            .is_some_and(|db| db.message() == "last_active_admin")
+        {
+            return Err(CatalogError::Conflict);
+        }
+        return Err(err.into());
+    }
+    sqlx::query("INSERT INTO security_events(event,actor,subject) VALUES(?,?,?)")
+        .bind(if status == "disabled" {
+            "account_disabled"
+        } else {
+            "account_updated"
+        })
+        .bind(&actor.id)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let row = sqlx::query(&format!("{USER_DETAILS} AND id=?"))
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
     tx.commit().await?;
-    Ok((user, version + 1))
+    Ok((user_record(&row), version + 1))
 }
 
 pub async fn revoke_user_token(
@@ -297,7 +431,8 @@ pub async fn complete_setup(
     if token.len() != 64
         || username.is_empty()
         || username.len() > 255
-        || password.len() < 16
+        || canonical_login(username).is_none()
+        || !valid_password(password)
         || password.len() > 1024
     {
         return Ok(false);
@@ -336,13 +471,8 @@ pub async fn complete_setup(
         tx.commit().await?;
         return Ok(false);
     }
-    let salt = SaltString::generate(&mut OsRng);
-    let password_hash = Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
-        .map_err(|_| StorageError::InvalidRoot("password verifier creation failed"))?
-        .to_string();
-    sqlx::query("INSERT INTO users(id, username, password_hash, server_admin, publish_permission) VALUES(?, ?, ?, 1, 1)")
-        .bind(Uuid::new_v4().to_string()).bind(username).bind(password_hash).execute(&mut *tx).await?;
+    let hash = password_hash(password).await?;
+    sqlx::query("INSERT INTO users(id,username,password_hash,server_admin,publish_permission,username_key,display_name,created_at,modified_at) VALUES(?,?,?,1,1,?,?,unixepoch(),unixepoch())").bind(Uuid::new_v4().to_string()).bind(username.trim()).bind(hash).bind(canonical_login(username)).bind(username.trim()).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO instance_meta(key,value) VALUES('setup_complete','1')")
         .execute(&mut *tx)
         .await?;
@@ -401,17 +531,8 @@ pub async fn bootstrap_admin_value(
     let secret = secret.ok_or(StorageError::InvalidRoot(
         "first startup requires a bootstrap secret",
     ))?;
-    if secret.len() < 16 || secret.len() > 1024 || secret.trim().len() != secret.len() {
-        return Err(StorageError::InvalidRoot(
-            "bootstrap secret must be 16–1024 nonspace-boundary characters",
-        ));
-    }
-    let salt = SaltString::generate(&mut OsRng);
-    let hash = Argon2::default()
-        .hash_password(secret.as_bytes(), &salt)
-        .map_err(|_| StorageError::InvalidRoot("password verifier creation failed"))?
-        .to_string();
-    sqlx::query("INSERT INTO users(id, username, password_hash, server_admin, publish_permission) VALUES(?, 'admin', ?, 1, 1)")
+    let hash = password_hash(secret).await?;
+    sqlx::query("INSERT INTO users(id, username, password_hash, server_admin, publish_permission,username_key,display_name,created_at,modified_at) VALUES(?, 'admin', ?, 1, 1,'admin','admin',unixepoch(),unixepoch())")
         .bind(Uuid::new_v4().to_string()).bind(hash).execute(pool).await?;
     Ok(())
 }
@@ -421,26 +542,40 @@ pub async fn verify_password(
     username: &str,
     password: &str,
 ) -> Result<Option<Principal>, StorageError> {
-    let row = sqlx::query("SELECT id, username, password_hash, server_admin, publish_permission FROM users WHERE username = ?")
-        .bind(username).fetch_optional(pool).await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let hash: String = row.try_get("password_hash")?;
-    let parsed = PasswordHash::new(&hash)
-        .map_err(|_| StorageError::InvalidRoot("stored password verifier invalid"))?;
-    if Argon2::default()
-        .verify_password(password.as_bytes(), &parsed)
-        .is_err()
-    {
+    Ok(verify_login(pool, username, password)
+        .await?
+        .map(|(user, _)| user))
+}
+pub async fn verify_login(
+    pool: &SqlitePool,
+    username: &str,
+    password: &str,
+) -> Result<Option<(Principal, i64)>, StorageError> {
+    let row=sqlx::query("SELECT id,username,etag_version,password_hash,server_admin,publish_permission FROM users WHERE status='active' AND (username_key=? OR (username_key IS NULL AND username=?))")
+        .bind(canonical_login(username)).bind(username).fetch_optional(pool).await?;
+    let hash = row.as_ref().map(|r| r.get::<String, _>("password_hash"));
+    if password.len() > 1024 {
         return Ok(None);
     }
-    Ok(Some(Principal {
-        id: row.try_get("id")?,
-        username: row.try_get("username")?,
-        server_admin: row.try_get::<i64, _>("server_admin")? != 0,
-        publish_permission: row.try_get::<i64, _>("publish_permission")? != 0,
-    }))
+    let permit = HASH_SLOTS.acquire().await.expect("permanent semaphore");
+    let password = password.to_owned();
+    let valid=tokio::task::spawn_blocking(move||{
+        let _permit=permit;
+        let phc=hash.as_deref().unwrap_or("$argon2id$v=19$m=19456,t=2,p=1$MDEyMzQ1Njc4OWFiY2RlZg$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+        PasswordHash::new(phc).is_ok_and(|h|Argon2::default().verify_password(password.as_bytes(),&h).is_ok())
+    }).await.map_err(|_|StorageError::InvalidRoot("password worker failed"))?;
+    let Some(row) = row.filter(|_| valid) else {
+        return Ok(None);
+    };
+    Ok(Some((
+        Principal {
+            id: row.try_get("id")?,
+            username: row.try_get("username")?,
+            server_admin: row.try_get::<i64, _>("server_admin")? != 0,
+            publish_permission: row.try_get::<i64, _>("publish_permission")? != 0,
+        },
+        row.try_get("etag_version")?,
+    )))
 }
 
 pub async fn create_browser_session(
@@ -448,25 +583,31 @@ pub async fn create_browser_session(
     user_id: &str,
     session: &str,
     csrf: &str,
-) -> Result<(), StorageError> {
-    sqlx::query(
-        "INSERT INTO browser_sessions(id_hash, user_id, csrf_hash, expires_at) VALUES(?, ?, ?, ?)",
+    version: i64,
+) -> Result<bool, StorageError> {
+    let result=sqlx::query(
+        "INSERT INTO browser_sessions(id_hash,user_id,csrf_hash,expires_at,session_id,created_at,last_seen) SELECT ?,id,?,?,?,unixepoch(),unixepoch() FROM users WHERE id=? AND status='active' AND etag_version=?",
     )
     .bind(hash_secret(session))
-    .bind(user_id)
     .bind(hash_secret(csrf))
-    .bind(now() + 12 * 3600)
+    .bind(now() + 30*86400).bind(Uuid::new_v4().to_string()).bind(user_id).bind(version)
     .execute(pool)
     .await?;
-    Ok(())
+    Ok(result.rows_affected() == 1)
 }
 
 pub async fn browser_principal(
     pool: &SqlitePool,
     session: &str,
 ) -> Result<Option<Principal>, StorageError> {
-    let row = sqlx::query("SELECT u.id, u.username, u.server_admin, u.publish_permission FROM browser_sessions s JOIN users u ON u.id=s.user_id WHERE s.id_hash=? AND s.expires_at>?")
+    let row = sqlx::query("SELECT s.last_seen,u.id, u.username, u.server_admin, u.publish_permission FROM browser_sessions s JOIN users u ON u.id=s.user_id WHERE s.id_hash=? AND s.expires_at>? AND s.last_seen>unixepoch()-86400 AND u.status='active'")
         .bind(hash_secret(session)).bind(now()).fetch_optional(pool).await?;
+    if row
+        .as_ref()
+        .is_some_and(|r| r.get::<i64, _>("last_seen") <= now() - 300)
+    {
+        sqlx::query("UPDATE browser_sessions SET last_seen=unixepoch() WHERE id_hash=? AND last_seen<=unixepoch()-300").bind(hash_secret(session)).execute(pool).await?;
+    }
     Ok(row.map(|row| Principal {
         id: row.get("id"),
         username: row.get("username"),
@@ -517,12 +658,19 @@ pub async fn bearer_principal(
     pool: &SqlitePool,
     token: &str,
 ) -> Result<Option<Principal>, StorageError> {
-    let row = sqlx::query(
-        "SELECT id, username, server_admin, publish_permission FROM users WHERE token_hash=?",
-    )
-    .bind(hash_secret(token))
-    .fetch_optional(pool)
-    .await?;
+    let digest = hash_secret(token);
+    let row = if token.starts_with("ad_device_") {
+        let row=sqlx::query("SELECT d.last_seen,u.id,u.username,u.server_admin,u.publish_permission FROM device_sessions d JOIN users u ON u.id=d.user_id WHERE d.verifier=? AND u.status='active' AND d.expires_at>unixepoch() AND d.last_seen>unixepoch()-15552000").bind(&digest).fetch_optional(pool).await?;
+        if row
+            .as_ref()
+            .is_some_and(|r| r.get::<i64, _>("last_seen") <= now() - 300)
+        {
+            sqlx::query("UPDATE device_sessions SET last_seen=unixepoch() WHERE verifier=? AND last_seen<=unixepoch()-300").bind(&digest).execute(pool).await?;
+        }
+        row
+    } else {
+        sqlx::query("SELECT id,username,server_admin,publish_permission FROM users WHERE status='active' AND token_hash=?").bind(digest).fetch_optional(pool).await?
+    };
     Ok(row.map(|row| Principal {
         id: row.get("id"),
         username: row.get("username"),
@@ -680,7 +828,7 @@ mod tests {
                 &principal,
                 "create-reader",
                 "reader",
-                "reader password 12345",
+                "different retry passphrase",
                 false
             )
             .await
@@ -694,8 +842,8 @@ mod tests {
                 &principal,
                 "create-reader",
                 "reader",
-                "other password",
-                false
+                "reader password 12345",
+                true
             )
             .await,
             Err(CatalogError::IdempotencyConflict)
@@ -717,8 +865,10 @@ mod tests {
             &principal,
             &reader.id,
             Some(&etag("user", &reader.id, 1)),
-            Some(true),
-            None,
+            UserChanges {
+                publish_permission: Some(true),
+                ..Default::default()
+            },
         )
         .await
         .unwrap();
@@ -730,8 +880,10 @@ mod tests {
                 &principal,
                 &reader.id,
                 Some(&etag("user", &reader.id, 1)),
-                Some(false),
-                None
+                UserChanges {
+                    publish_permission: Some(false),
+                    ..Default::default()
+                }
             )
             .await,
             Err(CatalogError::StaleEtag)

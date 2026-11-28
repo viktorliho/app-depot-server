@@ -66,7 +66,7 @@ Analysis returns `422` for `invalid_gog_source`, `gog_missing_volume`, `gog_inva
 
 ## Authentication and authorization
 
-Local accounts authenticate API calls using `Authorization: Bearer <personal-token>`. Each user has at most one active personal token, with no mandatory expiry. `PUT /me/token` issues or replaces it and reveals the secret only in that response; the prior token is invalid immediately. `GET /me/token` returns only metadata; `DELETE` revokes. Admin may revoke another user's token through `DELETE /users/{user_id}/token` without seeing its secret. The Server stores no plaintext token and excludes it from logs. On a fresh data root, `GET /setup` returns `{ "required": true }`. `POST /setup` requires the startup-log token, a same-origin request, a unique username and a password of 16–1024 characters; it creates exactly one first Admin and returns `201 { "created": true }`. Failed verification or completed setup returns `403`; no token is returned by HTTP. The startup token rotates on restart until setup succeeds. Web UI calls then use a separate login session: `POST /auth/sessions` requires a same-origin check and returns an `ad_session` cookie with `HttpOnly`, `SameSite=Lax`, `Path=/` and no `Domain`, plus a CSRF token. The cookie has `Secure` when the effective origin is HTTPS. Cookie-authenticated state-changing calls send `X-CSRF-Token` and pass Origin checks. Logout invalidates the session. Bearer requests do not use CSRF tokens. Only configured proxy peers may supply HTTPS forwarding; untrusted forwarding headers are ignored. No OAuth/OIDC dependency is required.
+Local accounts authenticate API calls using `Authorization: Bearer <personal-token>`. Each user has at most one active personal token, with no mandatory expiry. `PUT /me/token` issues or replaces it and reveals the secret only in that response; the prior token is invalid immediately. `GET /me/token` returns only metadata; `DELETE` revokes. Admin may revoke another user's token through `DELETE /users/{user_id}/token` without seeing its secret. The Server stores no plaintext token and excludes it from logs. On a fresh data root, `GET /setup` returns `{ "required": true }`. `POST /setup` requires the startup-log token, a same-origin request, a unique username and a password of at least 15 Unicode characters and at most 1024 UTF-8 bytes; it creates exactly one first Admin and returns `201 { "created": true }`. Failed verification or completed setup returns `403`; no token is returned by HTTP. The startup token rotates on restart until setup succeeds. Web UI calls then use a separate login session: `POST /auth/sessions` requires a same-origin check and returns an `ad_session` cookie with `HttpOnly`, `SameSite=Lax`, `Path=/` and no `Domain`, plus a CSRF token. The cookie has `Secure` when the effective origin is HTTPS. Cookie-authenticated state-changing calls send `X-CSRF-Token` and pass Origin checks. Logout invalidates the session. Bearer requests do not use CSRF tokens. Only configured proxy peers may supply HTTPS forwarding; untrusted forwarding headers are ignored. No OAuth/OIDC dependency is required.
 
 | Action | Anonymous | Authenticated reader | App owner | Owner with Publish | Server Admin |
 | --- | --- | --- | --- | --- | --- |
@@ -738,3 +738,91 @@ of metadata fields, and individual artwork replacement. SteamGridDB is
 optional and requires an operator's personal key. Its key is written to a
 private Server configuration file. Settings return only a boolean indicating
 whether a key is present. Clients read accepted artwork from App Depot.
+
+### Personal library and account identity
+
+Use authenticated `GET /api/v1/me` to obtain the persistent `serverId`, immutable
+`userId`, username, display name, current permission flags and session metadata.
+The Server ID also appears in capabilities. Key account caches and pending work
+by the pair of UUIDs. On switching accounts, reauthorize pending work and discard
+the previous account's in-memory views. The configured profile URL is a connection
+setting. Installation paths and runtime choices remain device-local.
+
+`GET /api/v1/me/library/preferences` returns `{"items":[{"appId":"…","favorite":true,"hidden":false}]}`
+for the authenticated user's currently accessible Apps. Missing entries default
+to both flags false. Replace both flags using
+`PUT /api/v1/me/library/preferences/{appId}` with a JSON object containing
+`favorite` and `hidden`. Success returns 204. Setting both false removes the
+record. An unavailable App returns 404. Cookie mutations require the existing
+origin and CSRF checks. No endpoint accepts a target user ID. Join preferences
+with the authorized Apps listing using logical App IDs. Hidden Apps remain
+available for explicit browsing and restoration. Renaming the account retains
+preferences. Recheck access when downloading an Artifact.
+
+### Interactive sessions and Quick Connect
+
+Browser sessions have a 24-hour inactivity and 30-day absolute limit. Device
+sessions have 180-day inactivity and 365-day absolute limits. Activity timestamps
+are recorded at five-minute granularity. PATs retain their previous single-token
+per account semantics. A reset, password change, account disable or sign-out-
+everywhere revokes all three credential categories. Enabling a user requires
+fresh login. Permission changes apply on subsequent requests.
+
+A device posts its persistent deviceId UUID, name, clientType and platform to
+`/auth/quick-connect`. Display the returned userCode and verificationPath. Keep
+deviceSecret in memory and send it only in the JSON body of POST to
+`/auth/quick-connect/poll`. Wait at least five seconds between polls. Approval
+expires after five minutes. The Portal POSTs the code to the preview endpoint,
+shows the account and device, and sends an explicit decision. Results include
+pending, denied or authorized. An authorized response returns the device Bearer
+token once. A 410 terminates the flow. A 429 requires backing off. This is an
+App Depot pairing protocol. Use HTTPS. LAN HTTP exposes codes, passwords and
+Bearer tokens to interception.
+
+Use GET /me/sessions to enumerate your own browser and device sessions.
+DELETE /me/sessions/{id} revokes one. DELETE /me/sessions signs out everywhere,
+including PATs. Device clients can log out by deleting their own session.
+On 401 stop authenticated jobs, prompt for sign-in, and use /me to verify the
+server/user UUID pair before resuming. Keep Bearer tokens in the OS credential
+store. Existing PAT clients can continue using their existing profiles. A URL
+or profile UUID alone cannot identify the account on a restored or replaced
+Server. Desktop and Decky must verify account isolation and recovery separately.
+
+Password-capable Clients can POST `{username,password,device:{deviceId,name,clientType,platform}}`
+to `/auth/device-sessions` to obtain the same independent device credential
+without pairing. Use the returned token in the Authorization Bearer header.
+The session ID is a public revocation handle. Newly issued secrets must never be
+placed in URLs, crash reports or job records.
+
+New usernames are trimmed and case-insensitive, 1–64 ASCII characters from
+letters, digits, period, hyphen and underscore. Display names support Unicode.
+New and changed passwords permit 15 or more Unicode scalar values up to 1024
+UTF-8 bytes. Existing verifiers continue working. Account creation retries bind
+the requested username and Publish permission. A retry with a different password
+does not replace the original password. Use an explicit reset to change it.
+
+Argon2id uses 19 MiB, two iterations and one lane. Two concurrent workers bound
+memory for password hashing. In a one-minute window, interactive password login
+admits up to eight attempts per canonical account, thirty per source and ninety
+globally. Denials expire with the window and never persistently lock an account.
+Pairing separately limits starts and code decisions. An eight-character code is
+only a browser lookup handle. The 256-bit device secret is independently random.
+Both bearer and browser session lists expose public revocation identifiers.
+
+### Desktop and Decky integration handoff
+
+1. Discover the persistent serverId in capabilities. Offer device password login
+   or Quick Connect; existing personal tokens remain usable. Give each device a
+   persistent random deviceId distinct from an account or configured profile.
+2. Verify GET /me after authenticating and when restoring a profile. Store the
+   secret in the OS credential store. Namespace local account metadata, caches,
+   favorites and pending work by (serverId, userId). Applications use their
+   logical App UUID across platforms.
+3. Use GET /me/library or merge GET /me/library/preferences with the authorized
+   catalog. Store changes on the Server; retain device-local paths, runtimes and
+   installation state separately.
+4. Capture the owner UUID pair when queuing work. Recheck it before resuming
+   after login, restart or account switching. Stop on 401. Treat 403 as a denied
+   action for the current identity. Revoke the session and clear its credential
+   and in-memory data on logout. Test Desktop and Decky under the same and
+   different OS accounts, with two Server users and independent devices.

@@ -34,6 +34,8 @@ mod download;
 mod enrichment;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod extractor_sandbox;
+mod library;
+mod recover_identity;
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 mod extractor_sandbox {
     pub fn configure(
@@ -170,6 +172,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 async fn server_main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
     let command = args.first().map(String::as_str).unwrap_or_else(|| usage());
+    if command == "recover-admin" {
+        let root = PathBuf::from(argument(&args, "--data-root").unwrap_or_else(|| usage()));
+        let name = argument(&args, "--username").unwrap_or_else(|| usage());
+        let password_file =
+            PathBuf::from(argument(&args, "--password-file").unwrap_or_else(|| usage()));
+        if args.len() != 7 {
+            usage();
+        }
+        recover_identity::run(&root, &name, &password_file).await?;
+        println!("Administrator recovered.");
+        return Ok(());
+    }
     if command == "restore" {
         let backup = PathBuf::from(argument(&args, "--backup-dir").unwrap_or_else(|| usage()));
         let root = PathBuf::from(argument(&args, "--data-root").unwrap_or_else(|| usage()));
@@ -312,6 +326,7 @@ async fn server_main() -> Result<(), Box<dyn std::error::Error>> {
                 providers.clone(),
             )?;
             let api = auth::router(auth_state.clone())
+                .merge(library::router(auth_state.clone()))
                 .merge(backups::router(backups::BackupState {
                     auth: auth_state.clone(),
                     root: Arc::new(lock.path.clone()),
@@ -400,6 +415,7 @@ async fn server_main() -> Result<(), Box<dyn std::error::Error>> {
                         let mut interval =
                             tokio::time::interval(std::time::Duration::from_secs(30));
                         interval.tick().await;
+                        let mut last_identity_cleanup = None;
                         loop {
                             tokio::select! {
                                 _ = interval.tick() => {},
@@ -410,6 +426,17 @@ async fn server_main() -> Result<(), Box<dyn std::error::Error>> {
                             eprintln!("{{\"event\":\"preview_worker_wakeup\"}}");
                             let cutoff = app_depot_infrastructure::auth::now() - idle_seconds;
                             let _boundary = backup_boundary.read().await;
+                            if last_identity_cleanup
+                                .is_none_or(|t: std::time::Instant| t.elapsed().as_secs() >= 300)
+                            {
+                                let result=sqlx::raw_sql("DELETE FROM device_authorizations WHERE expires_at<=unixepoch();
+                                    DELETE FROM browser_sessions WHERE expires_at<=unixepoch() OR last_seen<=unixepoch()-86400;
+                                    DELETE FROM device_sessions WHERE expires_at<=unixepoch() OR last_seen<=unixepoch()-15552000;").execute(&backup_pool).await;
+                                if result.is_err() {
+                                    eprintln!("identity expiry cleanup failed");
+                                }
+                                last_identity_cleanup = Some(std::time::Instant::now());
+                            }
                             if coordinator.maintenance(cutoff).await.is_err() {
                                 eprintln!("{{\"severity\":\"error\",\"event\":\"upload_maintenance_failed\"}}");
                             }

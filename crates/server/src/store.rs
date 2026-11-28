@@ -987,7 +987,7 @@ async fn run(s: &Store, r: sqlx::sqlite::SqliteRow) -> Result<(), String> {
             .execute(pool)
             .await
             .map_err(|_| DB)?;
-        catalog::publish_release(
+        catalog::publish_store_release(
             pool,
             &actor,
             &key,
@@ -1012,7 +1012,7 @@ pub(crate) async fn worker(s: Store, boundary: Arc<tokio::sync::RwLock<()>>) {
                 (status IN ('Queued','Checking','Preparing','Importing') OR (enabled AND last_check+3600*hours<=unixepoch()))
                 ORDER BY coalesce(last_check,0),id LIMIT 1)
             RETURNING *, (SELECT username FROM users WHERE users.id=store_observations.owner) username,
-                         (SELECT server_admin FROM users WHERE users.id=store_observations.owner) server_admin")
+                         (SELECT server_admin AND status='active' FROM users WHERE users.id=store_observations.owner) server_admin")
             .bind(&s.base).fetch_optional(pool).await;
         if let Ok(Some(row)) = next {
             let id: String = row.get("id");

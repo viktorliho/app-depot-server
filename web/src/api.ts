@@ -3,7 +3,7 @@ import { bytesToHex } from '@noble/hashes/utils'
 import { parseExactJson } from './declaration-json'
 export { parseExactJson } from './declaration-json'
 
-export type User = { id: string; username: string; serverAdmin: boolean; publishPermission: boolean }
+export type User = { displayName?: string; status?: string; activeSessions?: number; lastAdmin?: boolean; id: string; username: string; serverAdmin: boolean; publishPermission: boolean }
 export type BrowserSession = { user: User; csrfToken: string }
 export type DepotApp = { id: string; name: string; slug: string; ownerId: string; kind: 'standard' | 'derived'; state: 'Draft' | 'Published'; visibility: 'Private' | 'Public' }
 export type Artwork = { appId: string; role: string; id: string; digest: string; mimeType: string; size: number; width: number; height: number; etag: string }
@@ -43,6 +43,7 @@ export function errorMessage(error: unknown): string {
   if (error.status === 0) return 'Cannot reach the server. Check the connection and try again.'
   if (error.status === 401) return 'Your session has expired. Sign in again.'
   if (error.status === 403) return 'You do not have permission for this action.'
+  if (error.code === 'invalid_code' || error.code === 'account_owns_apps') return error.message
   if (error.status === 404) return 'This item is unavailable or you do not have access to it.'
   if (error.status === 409) return error.detail || error.message || 'This action conflicts with the current state.'
   if (error.status === 412) return 'This item changed. Refresh it before trying again.'

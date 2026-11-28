@@ -162,3 +162,39 @@ The stable App ID provides the namespace for future cloud save declarations.
 A future compatible-data group can specify platform paths and format compatibility
 independently of device, runtime, release, installation path or artifact identity.
 A Wine prefix is not a save-data group.
+
+## Identity and personal workspaces
+
+A local account has one immutable UUID and one personal workspace. Server Admin
+and Publish are permissions on that account. Each authorization decision uses
+current account status. The database serializes changes affecting the last
+active administrator. Disabling an account preserves owned Apps and personal
+library flags. Deletion retains a UUID tombstone and requires resolving App
+ownership first. Historical references remain attributable to the same UUID.
+
+Each instance generates its own persistent UUID in its SQLite catalog. Restoring
+the same instance preserves it. For a deliberately independent clone, keep the
+copy offline and perform the following transaction on the **copy** before its
+first network startup. Generate a fresh UUID with the operating system UUID
+generator and bind it as the value of the UPDATE.
+
+```sql
+BEGIN IMMEDIATE;
+UPDATE instance_meta SET value=:new_uuid WHERE key='server_id';
+DELETE FROM browser_sessions;
+DELETE FROM device_sessions;
+DELETE FROM device_authorizations;
+UPDATE users SET token_hash=NULL,token_issued_at=NULL;
+COMMIT;
+```
+
+Remove the clone's copied ops/session-key while stopped so startup generates a
+new signing key. Review copied observations before enabling network access.
+
+The future save namespace is Server ID / User ID / logical App ID / save data
+group. Device IDs identify synchronization participants. A release, runtime or
+installation directory can change independently. Authorize each user-data
+operation against its authenticated owner, including when that caller is an
+administrator. Host administrators can read the underlying files and database.
+Future save deletion needs an explicit lifecycle decision before introducing
+storage for saves.

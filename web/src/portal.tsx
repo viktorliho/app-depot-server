@@ -150,7 +150,7 @@ export function AuthPage({ setup }: { setup: boolean }) {
     <form onSubmit={submit} className="form-stack">
       {setup && <label>Setup token<input autoComplete="off" value={token} onChange={event => setToken(event.target.value)} required /></label>}
       <label>Username<input autoComplete="username" value={username} onChange={event => setUsername(event.target.value)} required /></label>
-      <label>Password{setup && ' (at least 16 characters)'}<input type="password" autoComplete={setup ? 'new-password' : 'current-password'} minLength={setup ? 16 : undefined} value={password} onChange={event => setPassword(event.target.value)} required /></label>
+      <label>Password{setup && ' (at least 15 characters)'}<input type="password" autoComplete={setup ? 'new-password' : 'current-password'} minLength={setup ? 15 : undefined} value={password} onChange={event => setPassword(event.target.value)} required /></label>
       <button className="button button-primary" disabled={busy}>{busy ? 'Please wait…' : setup ? 'Create Admin' : 'Sign in'}</button>
     </form></div></div>
 }
@@ -204,26 +204,27 @@ export function AppShell({ app, children }: { app?: DepotApp; children: ReactNod
     try { await apiRequest('/auth/sessions/current', { method: 'DELETE', csrf: session.csrfToken, authenticated: true }); signedOut() }
     catch (error) { setLogoutError(error) }
   }
+  const manageApp = app && (session.user.serverAdmin || session.user.id === app.ownerId)
   const links = app ? [{ to: `/apps/${app.id}`, label: 'Overview', end: true }, { to: `/apps/${app.id}/releases`, label: 'Releases', end: false },
     { to: `/apps/${app.id}/artwork`, label: 'Artwork', end: false },
     { to: `/apps/${app.id}/channels`, label: 'Channels', end: false }, { to: `/apps/${app.id}/declarations`, label: 'Declarations', end: false },
-    { to: `/apps/${app.id}/settings`, label: 'Settings', end: false }]
-    : [{ to: '/', label: 'Overview', end: true }, { to: '/apps', label: 'Applications', end: false }]
+    ...(manageApp ? [{ to: `/apps/${app.id}/settings`, label: 'Settings', end: false }] : [])]
+    : [{ to: '/', label: 'My Library', end: true }, { to: '/account', label: 'My Account', end: false }, ...(canCreate ? [{ to: '/apps', label: 'Manage applications', end: false }] : [])]
   return <div className="app-shell">
     <a className="skip-link" href="#main-content">Skip to content</a>
     <aside ref={sidebar} inert={compact && !menuOpen} className={`sidebar ${menuOpen ? 'sidebar-open' : ''}`}>
       <Link className="brand" to="/">App Depot <span>Portal</span></Link>
-      <div className="workspace-switch">{app ? <><span className="eyebrow">APPLICATION WORKSPACE</span><div className="workspace-app"><ArtworkThumbnail app={app} /><strong title={app.name}>{app.name}</strong></div><Link to="/apps">← Switch application</Link></> : <><span className="eyebrow">SERVER WORKSPACE</span><strong>Server</strong></>}</div>
+      <div className="workspace-switch">{app ? <><span className="eyebrow">APPLICATION WORKSPACE</span><div className="workspace-app"><ArtworkThumbnail app={app} /><strong title={app.name}>{app.name}</strong></div><Link to={canCreate ? "/apps" : "/"}>← Switch application</Link></> : <><span className="eyebrow">{pathname.startsWith("/admin") ? "SERVER ADMINISTRATION" : "PERSONAL WORKSPACE"}</span><strong>{session.user.username}</strong></>}</div>
       <nav aria-label={app ? 'Application navigation' : 'Server navigation'}>{links.map(link => <NavLink key={link.to} to={link.to} end={link.end} className={({ isActive }) => `nav-link ${isActive ? 'nav-link-active' : ''}`}>{link.label}</NavLink>)}</nav>
       {!app && session.user.serverAdmin && <nav aria-label="Server administration"><span className="eyebrow">ADMINISTRATION</span>{[
-        { to: '/admin/users', label: 'Users & Access' }, { to: '/admin/backups', label: 'Backups' },
+        { to: '/admin', label: 'Server overview' }, { to: '/admin/users', label: 'Users & Access' }, { to: '/admin/backups', label: 'Backups' },
         { to: '/admin/store', label: 'Store' }, { to: '/admin/diagnostics', label: 'Diagnostics' }, { to: '/admin/import-sources', label: 'Import Sources' }, { to: '/admin/settings', label: 'Server Settings' }
-      ].map(link => <NavLink key={link.to} to={link.to} className={({ isActive }) => `nav-link ${isActive ? 'nav-link-active' : ''}`}>{link.label}</NavLink>)}</nav>}
+      ].map(link => <NavLink key={link.to} to={link.to} end={link.to === "/admin"} className={({ isActive }) => `nav-link ${isActive ? 'nav-link-active' : ''}`}>{link.label}</NavLink>)}</nav>}
       <div className="sidebar-bottom">{!app && canCreate && <Link to="/artifacts/new-app">Add Artifact to a new App</Link>}<ServerVersion /></div>
     </aside>
     {menuOpen && <button className="nav-scrim" aria-label="Close navigation" onClick={() => { setMenuOpen(false); menuButton.current?.focus() }} />}
     <div className="main-column"><header className="topbar"><button ref={menuButton} className="menu-button" aria-label="Open navigation" aria-expanded={menuOpen} onClick={() => setMenuOpen(value => !value)}>☰</button>
-      <div className="topbar-context">{app ? <><Link to="/apps">Applications</Link><span aria-hidden="true"> / </span><span>{app.name}</span></> : 'Server workspace'}</div>
+      <div className="topbar-context">{app ? <><Link to="/apps">Applications</Link><span aria-hidden="true"> / </span><span>{app.name}</span></> : pathname.startsWith('/admin') ? 'Server administration' : 'Personal workspace'}</div>
       <div className="topbar-actions"><ThemeButton /><details className="account-menu"><summary>{session.user.username}</summary><div><span>{session.user.serverAdmin ? 'Server Admin' : 'Member'}</span><Link to="/account">Account</Link><button onClick={() => void logout()}>Sign out</button></div></details></div></header>
       <main id="main-content" tabIndex={-1} className="content">{logoutError !== undefined && <ProblemNotice error={logoutError} />}{children}</main>
     </div>

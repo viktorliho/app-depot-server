@@ -1,3 +1,7 @@
+#[path = "account.rs"]
+mod account;
+#[path = "quick_connect.rs"]
+mod quick_connect;
 use app_depot_application::upload::UploadError;
 use app_depot_infrastructure::auth::{self, Principal};
 use app_depot_infrastructure::catalog::CatalogError;
@@ -26,10 +30,42 @@ use tokio::sync::Notify;
 
 type HmacSha256 = Hmac<Sha256>;
 
+#[derive(Default)]
+struct LoginWindow {
+    started: Option<std::time::Instant>,
+    total: u32,
+    accounts: HashMap<String, u32>,
+    sources: HashMap<IpAddr, u32>,
+}
+impl LoginWindow {
+    fn admit(&mut self, source: IpAddr, account: String) -> bool {
+        if self
+            .started
+            .is_none_or(|start| start.elapsed().as_secs() >= 60)
+        {
+            *self = Self {
+                started: Some(std::time::Instant::now()),
+                ..Default::default()
+            };
+        }
+        if self.total >= 90
+            || self.sources.get(&source).copied().unwrap_or(0) >= 30
+            || self.accounts.get(&account).copied().unwrap_or(0) >= 8
+        {
+            return false;
+        }
+        self.total += 1;
+        *self.accounts.entry(account).or_default() += 1;
+        *self.sources.entry(source).or_default() += 1;
+        true
+    }
+}
 #[derive(Clone)]
 pub struct AuthState {
     pub pool: SqlitePool,
     signing_key: Arc<Vec<u8>>,
+    pair_attempts: Arc<std::sync::Mutex<LoginWindow>>,
+    login_attempts: Arc<std::sync::Mutex<LoginWindow>>,
     cleanup_signal: Arc<Notify>,
 }
 
@@ -80,6 +116,8 @@ impl AuthState {
         Ok(Self {
             pool,
             signing_key: Arc::new(key),
+            pair_attempts: Default::default(),
+            login_attempts: Default::default(),
             cleanup_signal: Arc::new(Notify::new()),
         })
     }
@@ -423,6 +461,24 @@ pub async fn trusted_origin(
             .headers_mut()
             .insert("x-app-depot-effective-origin", origin);
     }
+    let source = if peers.contains(&peer.ip()) {
+        // Only the hop immediately before the trusted proxy can be authenticated by that proxy.
+        request
+            .headers()
+            .get_all("x-forwarded-for")
+            .iter()
+            .next_back()
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit(',').next())
+            .and_then(|v| v.trim().parse::<IpAddr>().ok())
+            .unwrap_or(peer.ip())
+    } else {
+        peer.ip()
+    };
+    request.headers_mut().insert(
+        "x-app-depot-source",
+        HeaderValue::from_str(&source.to_string()).expect("IP address is ASCII"),
+    );
     next.run(request).await
 }
 
@@ -516,13 +572,6 @@ struct UserCreate {
     username: String,
     password: String,
     publish_permission: Option<bool>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct UserPatch {
-    publish_permission: Option<bool>,
-    server_admin: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -645,21 +694,13 @@ async fn patch_user(
     State(state): State<AuthState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Json(input): Json<UserPatch>,
+    Json(input): Json<auth::UserChanges>,
 ) -> Result<Response, ApiError> {
     let principal = authorize(&state, &headers, true).await?;
     let validator = headers
         .get(header::IF_MATCH)
         .and_then(|value| value.to_str().ok());
-    let (user, version) = auth::patch_user(
-        &state.pool,
-        &principal,
-        &id,
-        validator,
-        input.publish_permission,
-        input.server_admin,
-    )
-    .await?;
+    let (user, version) = auth::patch_user(&state.pool, &principal, &id, validator, input).await?;
     with_etag(
         StatusCode::OK,
         user,
@@ -736,6 +777,41 @@ impl From<Principal> for User {
     }
 }
 
+async fn password_login(
+    state: &AuthState,
+    headers: &HeaderMap,
+    username: &str,
+    password: &str,
+) -> Result<(Principal, i64), ApiError> {
+    let source = headers
+        .get("x-app-depot-source")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
+    let account = auth::canonical_login(username).unwrap_or_else(|| auth::hash_secret(username));
+    if !state
+        .login_attempts
+        .lock()
+        .map_err(|_| ApiError::server())?
+        .admit(source, account)
+    {
+        return Err(ApiError::problem(
+            StatusCode::TOO_MANY_REQUESTS,
+            "authentication_throttled",
+            "Try again in a minute",
+        ));
+    }
+    let verified = auth::verify_login(&state.pool, username, password)
+        .await
+        .map_err(|_| ApiError::server())?;
+    let Some((principal, version)) = verified else {
+        auth::event(&state.pool, "login_failed", None, None)
+            .await
+            .map_err(|_| ApiError::server())?;
+        return Err(ApiError::unauthenticated());
+    };
+    Ok((principal, version))
+}
 async fn login(
     State(state): State<AuthState>,
     headers: HeaderMap,
@@ -744,17 +820,21 @@ async fn login(
     if !local_origin(&headers) {
         return Err(ApiError::forbidden());
     }
-    let principal = auth::verify_password(&state.pool, &input.username, &input.password)
-        .await
-        .map_err(|_| ApiError::server())?
-        .ok_or_else(ApiError::unauthenticated)?;
+    let (principal, version) =
+        password_login(&state, &headers, &input.username, &input.password).await?;
     let id = auth::random_secret();
     let csrf = state.csrf(&id);
-    auth::create_browser_session(&state.pool, &principal.id, &id, &csrf)
+    if !auth::create_browser_session(&state.pool, &principal.id, &id, &csrf, version)
+        .await
+        .map_err(|_| ApiError::server())?
+    {
+        return Err(ApiError::unauthenticated());
+    }
+    auth::event(&state.pool, "login_success", Some(&principal.id), None)
         .await
         .map_err(|_| ApiError::server())?;
     let cookie = format!(
-        "ad_session={}; {}HttpOnly; SameSite=Lax; Path=/; Max-Age=43200",
+        "ad_session={}; {}HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000",
         state.signed_cookie(&id),
         if secure_cookie(&headers) {
             "Secure; "
@@ -811,14 +891,48 @@ async fn logout(State(state): State<AuthState>, headers: HeaderMap) -> Result<Re
     Ok(response)
 }
 
+// Credential issuance and pairing decisions must not outlive a concurrent revocation.
+async fn check_current_credential(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    state: &AuthState,
+    headers: &HeaderMap,
+    user: &str,
+) -> Result<(), ApiError> {
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    let (query,secret)=match bearer {
+        Some(raw) if raw.starts_with("ad_device_")=>("SELECT EXISTS(SELECT 1 FROM device_sessions WHERE user_id=? AND verifier=? AND expires_at>unixepoch() AND last_seen>unixepoch()-15552000)",raw.to_owned()),
+        Some(raw)=>("SELECT EXISTS(SELECT 1 FROM users WHERE id=? AND token_hash=? AND status='active')",raw.to_owned()),
+        None=>("SELECT EXISTS(SELECT 1 FROM browser_sessions WHERE user_id=? AND id_hash=? AND expires_at>unixepoch() AND last_seen>unixepoch()-86400)",state.cookie_id(headers).ok_or_else(ApiError::unauthenticated)?)
+    };
+    if !sqlx::query_scalar::<_, bool>(query)
+        .bind(user)
+        .bind(auth::hash_secret(&secret))
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|_| ApiError::server())?
+    {
+        return Err(ApiError::unauthenticated());
+    }
+    Ok(())
+}
 async fn issue_token(
     State(state): State<AuthState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let principal = authorize(&state, &headers, true).await?;
-    let (token, issued) = auth::issue_token(&state.pool, &principal.id)
+    let mut tx = state
+        .pool
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|_| ApiError::server())?;
+    check_current_credential(&mut tx, &state, &headers, &principal.id).await?;
+    let token = auth::random_secret();
+    let issued = auth::now();
+    sqlx::query("UPDATE users SET token_hash=?,token_issued_at=datetime(?,'unixepoch') WHERE id=? AND status='active'").bind(auth::hash_secret(&token)).bind(issued).bind(&principal.id).execute(&mut *tx).await.map_err(|_|ApiError::server())?;
+    tx.commit().await.map_err(|_| ApiError::server())?;
     // SQLite stores the timestamp; this UTC spelling satisfies OpenAPI date-time.
     let timestamp: String =
         sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?, 'unixepoch')")
@@ -917,8 +1031,74 @@ pub async fn reader(state: &AuthState, headers: &HeaderMap) -> Result<Option<Pri
     Ok(None)
 }
 
+pub(crate) async fn server_id(pool: &SqlitePool) -> Result<String, ApiError> {
+    sqlx::query_scalar("SELECT value FROM instance_meta WHERE key='server_id'")
+        .fetch_one(pool)
+        .await
+        .map_err(|_| ApiError::server())
+}
+async fn identity(
+    State(state): State<AuthState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let actor = authorize(&state, &headers, false).await?;
+    let display: String =
+        sqlx::query_scalar("SELECT display_name FROM users WHERE id=? AND status='active'")
+            .bind(&actor.id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(|_| ApiError::server())?
+            .ok_or_else(ApiError::unauthenticated)?;
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    let session = if let Some(token) = bearer.filter(|v| v.starts_with("ad_device_")) {
+        let (id, device): (String, String) = sqlx::query_as(
+            "SELECT id,device_id FROM device_sessions WHERE user_id=? AND verifier=?",
+        )
+        .bind(&actor.id)
+        .bind(auth::hash_secret(token))
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(|_| ApiError::server())?
+        .ok_or_else(ApiError::unauthenticated)?;
+        json!({"kind":"device","id":id,"deviceId":device})
+    } else if bearer.is_some() {
+        json!({"kind":"personalAccessToken"})
+    } else {
+        let verifier = auth::hash_secret(
+            &state
+                .cookie_id(&headers)
+                .ok_or_else(ApiError::unauthenticated)?,
+        );
+        let id: String = sqlx::query_scalar(
+            "SELECT session_id FROM browser_sessions WHERE id_hash=? AND user_id=?",
+        )
+        .bind(verifier)
+        .bind(&actor.id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(|_| ApiError::server())?
+        .ok_or_else(ApiError::unauthenticated)?;
+        json!({"kind":"browser","id":id})
+    };
+    Ok(Json(
+        json!({"serverId":server_id(&state.pool).await?,"userId":actor.id,"username":actor.username,"displayName":display,"serverAdmin":actor.server_admin,"publishPermission":actor.publish_permission,"session":session}),
+    ))
+}
+pub(crate) async fn private_response(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
 pub fn router(state: AuthState) -> Router {
     Router::new()
+        .merge(account::routes())
+        .merge(quick_connect::routes())
+        .route("/me", get(identity))
         .route("/setup", get(setup_status).post(setup_admin))
         .route("/auth/sessions", post(login))
         .route("/auth/sessions/current", get(current).delete(logout))
@@ -927,12 +1107,18 @@ pub fn router(state: AuthState) -> Router {
             get(read_token).put(issue_token).delete(delete_token),
         )
         .route("/users", get(list_users).post(create_user))
-        .route("/users/{user_id}", get(get_user).patch(patch_user))
+        .route(
+            "/users/{user_id}",
+            get(get_user)
+                .patch(patch_user)
+                .delete(account::delete_account),
+        )
         .route(
             "/users/{user_id}/token",
             axum::routing::delete(revoke_user_token),
         )
         .route("/settings", get(get_settings).patch(patch_settings))
+        .layer(axum::middleware::from_fn(private_response))
         .with_state(state)
 }
 

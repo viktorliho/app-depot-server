@@ -1,3 +1,4 @@
+import { PersonalAccount } from "./personal-account"
 import { useEffect, useRef, useState } from 'react'
 import { apiRequest, type TokenIssue, type TokenMetadata } from './api'
 import { LoadingState, PageHeader, ProblemNotice, TechnicalDetails } from './components'
@@ -44,6 +45,7 @@ export function AccountPage() {
   return <><PageHeader title="Account" description="Your signed-in local account and personal API token." />
     <section className="panel"><h2>{user.username}</h2><p>{user.serverAdmin ? 'Server Admin' : 'Member'} · Publish permission: {user.publishPermission ? 'Allowed' : 'Not allowed'}</p>
       <TechnicalDetails><code>User ID: {user.id}</code></TechnicalDetails></section>
+    <PersonalAccount />
     <section className="panel form-panel"><h2>Personal API token</h2>{metadata.loading ? <LoadingState /> : metadata.error ? <ProblemNotice error={metadata.error} retry={metadata.retry} /> : <>
       <p>Status: <strong>{metadata.value!.active ? 'Active' : 'No active token'}</strong>{metadata.value!.issuedAt ? ` · Issued ${new Date(metadata.value!.issuedAt).toLocaleString()}` : ''}</p>
       <p>One token is active at a time. Replacing it immediately invalidates the previous token. A newly issued token is shown only once. Keep it out of logs, URLs and shared files.</p>

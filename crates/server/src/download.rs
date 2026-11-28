@@ -378,16 +378,19 @@ pub(crate) async fn serve_file(
     Ok(response)
 }
 
-async fn capabilities(State(state): State<DownloadState>) -> Json<serde_json::Value> {
+async fn capabilities(
+    State(state): State<DownloadState>,
+) -> Result<Json<serde_json::Value>, crate::auth::ApiError> {
+    let id = crate::auth::server_id(&state.auth.pool).await?;
     let features: Vec<&str> = if state.import_enabled {
         vec!["serverImport"]
     } else {
         vec![]
     };
-    Json(
-        json!({"apiVersion":"1.0.0","recipeVersions":[1],"build":embedded_build_info(),"ingestionModes":["BareFile","BareTree","ZipImport"],"zipMethods":["Store","Deflate"],"treeIdentity":"adtree:v1:sha256","fileIdentity":"adfile:sha256","uploadRanges":true,"downloadRanges":true,
+    Ok(Json(
+        json!({"serverId":id,"apiVersion":"1.0.0","recipeVersions":[1],"build":embedded_build_info(),"ingestionModes":["BareFile","BareTree","ZipImport"],"zipMethods":["Store","Deflate"],"treeIdentity":"adtree:v1:sha256","fileIdentity":"adfile:sha256","uploadRanges":true,"downloadRanges":true,
         "limits":{"maxPageSize":1000,"maxConcurrentRanges":8,"maxUploadBytes":1125899906842624u64},"features":features}),
-    )
+    ))
 }
 
 fn build_info(version: Option<&str>, revision: Option<&str>) -> serde_json::Value {

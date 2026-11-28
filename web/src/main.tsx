@@ -12,13 +12,14 @@ import { BackupsPage } from './backups'
 import { AccountPage } from './account'
 import { ArtworkPage } from './artwork'
 import { ArtifactExplorer } from './explorer'
+import { LibraryPage } from './library'
 import './style.css'
 
 createRoot(document.getElementById('root')!).render(<React.StrictMode><BrowserRouter><ThemeProvider><AuthProvider><Routes>
   <Route path="/login" element={<AuthPage setup={false} />} />
   <Route path="/setup" element={<AuthPage setup />} />
   <Route element={<RequireAuth><ServerWorkspace /></RequireAuth>}>
-    <Route index element={<ServerOverview />} />
+    <Route index element={<LibraryPage />} />
     <Route path="/apps" element={<ApplicationsPage />} />
     <Route path="/apps/new" element={<CreateApplicationPage />} />
     <Route path="/artifacts/new-app" element={<ArtifactIngestionPage target="new-app" />} />
@@ -27,6 +28,7 @@ createRoot(document.getElementById('root')!).render(<React.StrictMode><BrowserRo
     <Route path="/account" element={<AccountPage />} />
     <Route path="/operations/:id" element={<OperationPage />} />
     <Route element={<RequireAdmin />}>
+      <Route path="/admin" element={<ServerOverview />} />
       <Route path="/admin/store" element={<StorePage />} />
       <Route path="/admin/users" element={<UsersPage />} />
       <Route path="/admin/backups" element={<BackupsPage />} />

@@ -28,6 +28,7 @@ jobs:
           sh crates/server/tests/fixtures/prepare-gog.sh "$RUNNER_TEMP/gog-fixtures"
           printf 'GOG_TEST_FIXTURES=%s\n' "$RUNNER_TEMP/gog-fixtures" >> "$GITHUB_ENV"
       - run: cargo test --workspace --locked
+      - run: python3 crates/server/tests/fixtures/identity.py target/debug/app-depot-server
       - run: cargo test --locked -p app-depot-server --bin app-depot-server supported_inno_engine -- --ignored
       - run: cargo test --locked -p app-depot-server --test upload_http gog_import_recovers -- --ignored
       - run: npm --prefix web ci
