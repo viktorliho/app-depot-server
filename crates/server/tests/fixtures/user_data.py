@@ -97,6 +97,12 @@ def run(root):
             e={"releaseId":rel,"hostPlatform":binding["hostPlatform"],"runtime":binding["runtime"]}
             resolved=req("GET",route+f"/declaration?releaseId={rel}&hostPlatform=linux%2Fx86_64&runtime=native",a)[0]["groups"][0]
             req("PUT",route+f"/groups/{grp['id']}/preferences/{binding['id']}",a,{"env":e,"scopeDigest":resolved["scopeDigest"],"enabled":True},409)
+        gold=json.loads((Path(__file__).resolve().parents[4]/"store/v3/recipes/org.oldunreal.unreal-gold.json").read_text())["userData"]
+        write_manifest(gold)
+        assert req("GET",f"/me/user-data/apps/{app}/declaration?releaseId={rel}&hostPlatform=linux%2Fx86_64&runtime=native",a)[0]["groups"]==[]
+        supported=req("POST",f"/apps/{app}/releases",admin,{"buildPlatform":"linux/x86_64","version":"v227k_15"},201,{"Idempotency-Key":unique()})[0]["id"]
+        matching=req("GET",f"/me/user-data/apps/{app}/declaration?releaseId={supported}&hostPlatform=linux%2Fx86_64&runtime=native",admin)[0]["groups"]
+        assert len(matching)==1 and not matching[0]["enabled"] and matching[0]["binding"]["status"]=="approved"
         write_manifest(manifest)
         base=f"/me/user-data/apps/{app}"
         env={"releaseId":rel,"hostPlatform":"linux/x86_64","runtime":"native"}
@@ -110,7 +116,9 @@ def run(root):
         replacement={**group["bindings"][0],"formatId":"different-format"}
         override={"groupId":"progress","bindingId":"native","replacement":replacement}
         refine([{**override,"groupId":"missing"}],422)
-        refine([override])
+        refine([{**override,"replacement":{**replacement,"releaseVersion":"never-matches"}}])
+        assert all(p["groupId"]!="progress" for p in req("GET",discovery,a)[0]["groups"])
+        refine([{**override,"replacement":{**replacement,"releaseVersion":"1"}}])
         assert req("GET",discovery,a)[0]["groups"][0]["binding"]["formatId"]=="different-format"
         refine([{**override,"replacement":None}])
         assert len(req("GET",discovery,a)[0]["groups"])==1

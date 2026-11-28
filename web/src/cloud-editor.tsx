@@ -77,6 +77,7 @@ function Editor({app,doc,etag,reload}:{app:DepotApp;doc:Declaration;etag:string;
       <label>Binding identifier<input value={b.id} onChange={e=>edit({id:e.target.value})}/></label>
       <label>Compatible format<input value={b.formatId} onChange={e=>edit({formatId:e.target.value})}/></label>
       {([['platform','Build platform',platforms],['hostPlatform','Host platform',platforms],['runtime','Execution runtime',['native','wine','proton']],['mode','Data location',['managed','observed']],['status','Verification',['candidate','approved']]] as const).map(([field,label,values])=><label key={field}>{label}<select value={b[field]} onChange={e=>edit({[field]:e.target.value})}>{options([...values])}</select></label>)}
+      <label>Exact release version (optional)<input value={b.releaseVersion??''} onChange={e=>edit({releaseVersion:e.target.value || undefined})}/></label>
       {b.sources.map((src,k)=><div key={k}><SourceForm source={src} update={v=>edit({sources:b.sources.map((x,n)=>n===k?v:x)})}/><button className="text-button" onClick={()=>edit({sources:b.sources.filter((_,n)=>n!==k)})}>Remove selection</button></div>)}
       <button className="button button-secondary" onClick={()=>edit({sources:[...b.sources,blankSource()]})}>Add selection</button>
       <button className="text-button" onClick={()=>changeGroup(i,{bindings:g.bindings.filter((_,n)=>n!==j)})}>Remove binding</button></fieldset>})}

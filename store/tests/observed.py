@@ -356,7 +356,8 @@ os.execv(os.environ["FIXTURE_REAL_CURL"],[os.environ["FIXTURE_REAL_CURL"],*sys.a
         assert win["currentVersion"]=="win-5" and win["release"]!=before[win["platform"]],win
         assert all(b["release"]==before[b["platform"]] for b in builds if b["platform"]!=win["platform"])
         recipe["revision"]=5
-        recipe["userData"]={"version":1,"groups":[]}
+        recipe["userData"]=json.loads((repo/"store/v3/recipes/org.oldunreal.unreal-gold.json").read_text())["userData"]
+        recipe["userData"]["groups"][0]["bindings"][0]["releaseVersion"]="v4"
         index(7,["demo","another"])
         api("POST","/admin/store/refresh")
         app=first["app"]
@@ -366,11 +367,17 @@ os.execv(os.environ["FIXTURE_REAL_CURL"],[os.environ["FIXTURE_REAL_CURL"],*sys.a
         expected=api("GET",url)["revisionId"]
         downloads=Handler.downloads
         releases=api("GET",f"/apps/{app}/releases")["items"]
+        rejected(412,"POST","/admin/store/demo/user-data",dict(recipeRevision=5,appRevision="stale-review"))
         approved=api("POST","/admin/store/demo/user-data",dict(recipeRevision=5,appRevision=expected))
         assert approved["revisionId"]!=expected
         assert api("GET",url)["data"]["appDepot"]["userDataSource"]["revision"]==5
         assert approved==api("POST","/admin/store/demo/user-data",dict(recipeRevision=5,appRevision=expected))
         assert releases==api("GET",f"/apps/{app}/releases")["items"] and Handler.downloads==downloads
+        index(8,["demo","another","fresh"])
+        api("POST","/admin/store/refresh")
+        api("POST","/admin/store/fresh/add",{"platforms":["linux/x86_64"]})
+        fresh=next(b for b in api("GET","/admin/store/observations") if b["product"]=="fresh")
+        assert api("GET",f"/apps/{fresh['app']}/declarations")["data"]["appDepot"]["userData"]==recipe["userData"]
         print("Catalog refresh, standard app, launch resolution, update, deduplication and restart recovery passed")
     finally:
         child.terminate()

@@ -7,7 +7,7 @@ import { platforms, platformName } from './installation-review'
 
 export type Property = {section:string; key:string; allowedValues?:string[]}
 export type Source = {id:string; root:string; path:string; type:string; depth?:number; include?:string[]; exclude?:string[]; files?:string[]; encoding?:string; case?:string; properties?:Property[]}
-export type Binding = {id:string; status:string; platform:string; hostPlatform:string; runtime:string; formatId:string; mode:string; sources:Source[]}
+export type Binding = {id:string; status:string; platform:string; hostPlatform:string; releaseVersion?:string; runtime:string; formatId:string; mode:string; sources:Source[]}
 export type Group = {id:string; title:string; description?:string; category:string; recommended:boolean; bindings:Binding[]}
 export type Manifest = {version:number; groups:Group[]}
 type Build = {appId:string; name:string; releaseId:string; version:string|null; platform:string|null}

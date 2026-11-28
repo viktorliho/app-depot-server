@@ -74,6 +74,56 @@
             "hostPlatform": "linux/x86_64"
           }
         ]
+      },
+      {
+        "id": "ladder",
+        "title": "Tournament ladder",
+        "category": "progress",
+        "recommended": true,
+        "bindings": [
+          {
+            "id": "ut99-ladder-linux64",
+            "status": "candidate",
+            "platform": "linux/x86_64",
+            "runtime": "native",
+            "formatId": "ut99-469e-ladder-linux64",
+            "mode": "observed",
+            "sources": [
+              {
+                "id": "slots",
+                "type": "iniProperties/1",
+                "root": "gameHome",
+                "path": ".utpg/System/User.ini",
+                "encoding": "utf8-bom-optional",
+                "case": "ascii-insensitive",
+                "properties": [
+                  {
+                    "section": "UTMenu.SlotWindow",
+                    "key": "Saves[0]"
+                  },
+                  {
+                    "section": "UTMenu.SlotWindow",
+                    "key": "Saves[1]"
+                  },
+                  {
+                    "section": "UTMenu.SlotWindow",
+                    "key": "Saves[2]"
+                  },
+                  {
+                    "section": "UTMenu.SlotWindow",
+                    "key": "Saves[3]"
+                  },
+                  {
+                    "section": "UTMenu.SlotWindow",
+                    "key": "Saves[4]"
+                  }
+                ]
+              }
+            ],
+            "hostPlatform": "linux/x86_64",
+            "releaseVersion": "v469e"
+          }
+        ]
       }
     ]
   },

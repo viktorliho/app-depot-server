@@ -59,6 +59,8 @@ pub struct Binding {
     pub status: String,
     pub platform: String,
     pub host_platform: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_version: Option<String>,
     pub runtime: String,
     pub format_id: String,
     pub mode: String,
@@ -157,12 +159,20 @@ impl Manifest {
                     && unique(g.bindings.iter().map(|b| b.id.as_str())),
                 "Invalid or duplicate bindings",
             )?;
-            let mut environments = HashSet::new();
+            let mut environments = Vec::<&Binding>::new();
             for b in &g.bindings {
                 ensure(
-                    environments.insert((&b.platform, &b.host_platform, &b.runtime)),
+                    !environments.iter().any(|v| {
+                        v.platform == b.platform
+                            && v.host_platform == b.host_platform
+                            && v.runtime == b.runtime
+                            && (v.release_version.is_none()
+                                || b.release_version.is_none()
+                                || v.release_version == b.release_version)
+                    }),
                     "Ambiguous user data bindings",
                 )?;
+                environments.push(b);
                 b.validate()?;
                 for source in &b.sources {
                     if let Selection::Ini { properties, .. } = &source.selection {
@@ -184,6 +194,12 @@ impl Manifest {
 impl Binding {
     fn validate(&self) -> Result<()> {
         use app_depot_domain::recipe::platform;
+        ensure(
+            self.release_version.as_ref().is_none_or(|v| {
+                !v.trim().is_empty() && v.len() <= 128 && !v.chars().any(char::is_control)
+            }),
+            "Invalid release version constraint",
+        )?;
         ensure(
             slug(&self.id)
                 && slug(&self.format_id)

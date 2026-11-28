@@ -19,8 +19,8 @@ def unique_fields(pairs):
     return result
 
 
-def validate():
-    catalog = json.loads((ROOT / "catalog.json").read_bytes(), object_pairs_hook=unique_fields)
+def validate(root=ROOT):
+    catalog = json.loads((root / "catalog.json").read_bytes(), object_pairs_hook=unique_fields)
     manifest = json.loads((ROOT / "schemas/user-data.json").read_text())
     Draft202012Validator.check_schema(manifest)
     registry = Registry().with_resource(manifest["$id"], Resource.from_contents(manifest))
@@ -39,7 +39,7 @@ def validate():
         if not re.fullmatch(r"[a-z0-9]+(?:[.-][a-z0-9]+)*", identity) or identity in seen:
             raise ValueError("invalid or duplicate recipe identifier")
         seen.add(identity)
-        data = (ROOT / "recipes" / (identity + ".json")).read_bytes()
+        data = (root / "recipes" / (identity + ".json")).read_bytes()
         if hashlib.sha256(data).hexdigest() != entry["sha256"]:
             raise ValueError(f"recipe digest mismatch for {identity}")
         recipe = json.loads(data, object_pairs_hook=unique_fields)
@@ -56,9 +56,10 @@ def validate():
         targets = [b["platform"] for b in recipe["builds"]]
         if len(set(targets)) != len(targets) or components != {c for b in recipe["builds"] for c in b["components"]}:
             raise ValueError("duplicate platform or inconsistent component references")
-    if seen != {p.stem for p in (ROOT / "recipes").glob("*.json")}:
+    if seen != {p.stem for p in (root / "recipes").glob("*.json")}:
         raise ValueError("unindexed recipe")
 
 
 if __name__ == "__main__":
     validate()
+    validate(ROOT.parent / "v3")
