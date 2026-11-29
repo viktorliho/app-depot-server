@@ -145,3 +145,26 @@ can inspect event, timestamp, actor and subject IDs without credential material.
 A Portal backup is a library-only export. Its compacted SQLite snapshot excludes all private save tables' rows, including consent, inventories, content and conflicts. Offline library restore refuses replacement of a target containing private streams, grants or App opt-outs. A library-only restore has no personal preferences. Previously offered scopes require review for the restored accounts. A stopped full host copy retains the original private decisions.
 
 For complete recovery stop the only Server process using the volume. With host privileges copy the complete managed data root including hidden files, the SQLite database and sidecars, keys and CAS, preserving ownership and permissions. Retain container configuration and separately managed import sources as appropriate. Restrict access to this copy as it contains credentials and private data. Restore the entire copy to an isolated empty volume with the same ownership, start a compatible image and verify readiness, serverId, authenticated user identity, current/history metadata and representative downloaded hashes. Stop the isolated copy before reusing the restored identity. For TrueNAS the same procedure applies to the mounted dataset while the Custom App is stopped.
+
+## Debian 13 development host
+
+Use the official Server checkout at /home/agent/personal/app-depot-server on debian-agent. Fetch origin/main and inspect status and worktrees before synchronizing. The adjacent Client checkout is a read-only reference. Use a fresh temporary directory for each isolated instance, with APP_DEPOT_DATA_ROOT inside it and APP_DEPOT_BIND on loopback. Keep GitHub credentials in the existing credential manager and bootstrap tokens inside the temporary workspace. Production TrueNAS is outside the development environment.
+
+Install a C linker, libarchive-dev, 7zip, unshield, innoextract and Chromium. Use a Python virtual environment with openapi-spec-validator and jsonschema. The repository pins Rust 1.88.0 with rustfmt and Clippy. Use the existing Node 26.5.0 installation and npm 11.17.0 for the Portal.
+
+```sh
+export PATH="$HOME/.local/opt/node-v26.5.0-linux-x64/bin:$PATH"
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+npm --prefix web ci
+npm --prefix web run test:unit
+npm --prefix web run build
+python3 store/validate.py
+target/debug/app-depot-server validate-store store/v4
+python3 -B store/tests/observed.py target/debug/app-depot-server --tournaments
+```
+
+Set `CLOUD_CHROMIUM=/usr/bin/chromium` for the Cloud browser test and `APP_DEPOT_BROWSER_BINARY=/usr/bin/chromium` only for the Store and LAN browser commands. Follow the [CI workflow](../.github/workflows/ci.yaml) for isolated HTTP, browser, OpenAPI and synthetic GOG fixture commands. Review the complete diff, fast-forward push verified work to origin/main and check the CI run for that commit. Stable tags, images and production activation each require owner authorization.
+
+For physical reference, ssh steamdeck permits read-only observation of installation layout, executable permissions, runtime, working directory and save selectors. Preserve personal data and running games. Use synthetic fixtures for writes and recovery tests. Client Core performs device-local work during normal operation.

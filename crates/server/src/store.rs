@@ -19,8 +19,11 @@ use tokio::sync::Semaphore;
 
 const OFFICIAL: &str =
     "https://raw.githubusercontent.com/viktorliho/app-depot-server/main/store/v2";
-const OFFICIAL_PUBLICATION: &str =
+const GENERATION_4: &str =
     "https://raw.githubusercontent.com/viktorliho/app-depot-server/main/store/v3";
+
+const OFFICIAL_PUBLICATION: &str =
+    "https://raw.githubusercontent.com/viktorliho/app-depot-server/main/store/v4";
 
 fn publication(source: &str) -> &str {
     if source == OFFICIAL {
@@ -596,10 +599,17 @@ async fn refresh_user_data(
     let provenance = json!({"source":publication(source),"recipeId":id,"revision":recipe["revision"],"digest":digest(template.to_string().as_bytes())});
     if let Some(current) = doc.pointer("/appDepot/userData") {
         let prior = &doc["appDepot"]["userDataSource"];
-        if current == template && prior == &provenance {
+        let previous_official = source == OFFICIAL && prior["source"] == GENERATION_4;
+        if current == template
+            && (prior == &provenance
+                || (previous_official
+                    && prior["recipeId"] == id
+                    && prior["revision"] == recipe["revision"]
+                    && prior["digest"] == provenance["digest"]))
+        {
             return Ok(());
         }
-        if prior["source"] != publication(source)
+        if (!previous_official && prior["source"] != publication(source))
             || prior["recipeId"] != id
             || prior["digest"] != digest(current.to_string().as_bytes())
             || !compatible_template(current, template)
@@ -1377,7 +1387,7 @@ pub fn router(
         refresh: Arc::new(Semaphore::new(1)),
         base: std::env::var("APP_DEPOT_STORE_SOURCE")
             .ok()
-            .filter(|v| v != OFFICIAL_PUBLICATION)
+            .filter(|v| v != OFFICIAL_PUBLICATION && v != GENERATION_4)
             .unwrap_or_else(|| OFFICIAL.into()),
     };
     let router = Router::new()

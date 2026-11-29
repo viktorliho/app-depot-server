@@ -64,6 +64,7 @@ def validate(root=ROOT):
 if __name__ == "__main__":
     validate()
     validate(ROOT.parent / "v3")
+    validate(ROOT.parent / "v4")
     schema = schema_for("recipe")
     for candidate in sorted((ROOT.parent / "candidates").glob("*.json")):
         recipe = json.loads(candidate.read_bytes(), object_pairs_hook=unique_fields)

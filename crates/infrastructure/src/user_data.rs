@@ -574,6 +574,39 @@ mod tests {
         assert!(!within_scope(&binding(&narrow), &binding(&base)));
     }
     #[test]
+    fn tournament_recipes_restrict_inventory_to_verified_entries() {
+        let source = |recipe: &str| {
+            let recipe: Value = serde_json::from_str(recipe).unwrap();
+            let manifest = Manifest::parse(&recipe["userData"]).unwrap();
+            manifest.groups[0].bindings[0].sources[0].clone()
+        };
+        let ladder = source(include_str!(
+            "../../../store/v4/recipes/org.oldunreal.unreal-tournament-goty.json"
+        ));
+        for slot in 0..5 {
+            assert!(ladder.permits_entry(&format!("UTMenu.SlotWindow/Saves[{slot}]")));
+        }
+        for key in [
+            "UTMenu.SlotWindow/Saves[5]",
+            "Engine.Input/Space",
+            "User.ini",
+        ] {
+            assert!(!ladder.permits_entry(key));
+        }
+        let profile = source(include_str!(
+            "../../../store/v4/recipes/org.oldunreal.unreal-tournament-2004-ece.json"
+        ));
+        assert!(profile.permits_entry("SP_Fixture.uvx"));
+        for key in [
+            "other.uvx",
+            "SP_Test.ini",
+            "sub/SP_Test.uvx",
+            "../SP_Test.uvx",
+        ] {
+            assert!(!profile.permits_entry(key));
+        }
+    }
+    #[test]
     fn observed_file_contract() {
         let mut m = serde_json::json!({"version":1,"groups":[{"id":"story","category":"progress","recommended":true,"title":"Progress","bindings":[{"id":"native","formatId":"slot","status":"approved","platform":"linux/x86_64","hostPlatform":"linux/x86_64","runtime":"native","mode":"observed","sources":[{"id":"slot","root":"install","path":"Save/slot.bin","type":"file"}]}]}]});
         Manifest::parse(&m).unwrap();

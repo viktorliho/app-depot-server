@@ -37,6 +37,8 @@ jobs:
       - run: CLOUD_BROWSER=1 python3 -B crates/server/tests/fixtures/user_data.py target/debug/app-depot-server
       - run: target/debug/app-depot-server validate-store store/v2
       - run: target/debug/app-depot-server validate-store store/v3
+      - run: target/debug/app-depot-server validate-store store/v4
+      - run: python3 -B store/tests/observed.py target/debug/app-depot-server --tournaments
       - run: STORE_BROWSER=1 python3 store/tests/observed.py target/debug/app-depot-server
       - run: npm --prefix web run smoke:lan-http
         timeout-minutes: 7

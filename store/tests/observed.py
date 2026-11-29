@@ -188,6 +188,21 @@ os.execv(os.environ["FIXTURE_REAL_CURL"],[os.environ["FIXTURE_REAL_CURL"],*sys.a
         session = api("POST", "/auth/sessions", dict(username="admin", password=password))
         rejected(403, "POST", "/admin/store/refresh")
         headers["X-CSRF-Token"] = session["csrfToken"]
+        if "--tournaments" in sys.argv:
+            from tournament import adoption
+            def etag(path):
+                request = urllib.request.Request(server + "/api/v1" + path, headers=headers)
+                with browser.open(request) as response:
+                    return response.headers["ETag"]
+            saved = adoption(repo, upstream, instance, origin, api, headers, etag)
+            child.terminate()
+            child.wait(timeout=30)
+            child = start()
+            threading.Thread(target=drain, args=(child.stdout,), daemon=True).start()
+            wait_ready()
+            assert all(api("GET", url) == doc for url, doc in saved.items())
+            print("Tournament declaration adoption and restart passed")
+            return
         assert api("POST", "/admin/store/refresh")["generation"] == 1
         # Public automated runs seed the same bounded provider cache that a successful
         # fetch populates. No network request or external account is needed.
