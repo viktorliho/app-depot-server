@@ -44,6 +44,96 @@ paths:
         default:
           description: See user-data.md for authorization, validation, preconditions
             and quota errors.
+  /admin/user-data/policy:
+    get:
+      summary: Read global Cloud Saves administrative policy
+      responses:
+        '200':
+          description: Administrative policy at this level
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CloudPolicy'
+        default:
+          description: Authentication, authorization or validation error
+    put:
+      summary: Update global Cloud Saves administrative policy
+      responses:
+        '200':
+          description: Administrative policy at this level
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CloudPolicy'
+        default:
+          description: Authentication, authorization or validation error
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CloudPolicy'
+  /admin/user-data/apps/{app}/policy:
+    get:
+      summary: Read application Cloud Saves administrative policy
+      responses:
+        '200':
+          description: Administrative policy at this level
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CloudPolicy'
+        default:
+          description: Authentication, authorization or validation error
+      parameters:
+      - name: app
+        in: path
+        required: true
+        schema:
+          type: string
+    put:
+      summary: Update application Cloud Saves administrative policy
+      responses:
+        '200':
+          description: Administrative policy at this level
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CloudPolicy'
+        default:
+          description: Authentication, authorization or validation error
+      parameters:
+      - name: app
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CloudPolicy'
+  /me/user-data/apps/{app}/policy:
+    put:
+      summary: Update personal Cloud Saves application preference
+      responses:
+        '204':
+          description: Personal App preference saved
+        default:
+          description: Authentication, authorization or validation error
+      parameters:
+      - name: app
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CloudPolicy'
   /me/user-data/apps/{app}/declaration:
     get:
       summary: Resolve applicable user data bindings
@@ -80,6 +170,8 @@ paths:
                 properties:
                   version:
                     type: integer
+                  administrativelyEnabled: {type: boolean}
+                  personalAppEnabled: {type: boolean}
                   groups:
                     type: array
                     items:
@@ -7240,6 +7332,12 @@ components:
       - formatId
       - head
       additionalProperties: false
+    CloudPolicy:
+      type: object
+      additionalProperties: false
+      required: [enabled]
+      properties:
+        enabled: {type: boolean}
     UserDataPlan:
       type: object
       properties:
@@ -7264,6 +7362,9 @@ components:
           description: Binding from the UserDataManifestV1 schema.
         scopeDigest:
           type: string
+        policyState:
+          type: string
+          enum: [enabledByDefault, explicitlyEnabled, disabledByDefault, disabledByUser, disabledByAdministrator, unsupported, reviewRequired]
         enabled:
           type: boolean
       required:
@@ -9367,6 +9468,7 @@ components:
     Capabilities:
       type: object
       properties:
+        userDataPolicyVersion: {type: integer, const: 1}
         userDataVersions: {type: array, items: {type: integer, const: 1}}
         anonymousReadEnabled: {type: boolean, description: Current public guest read policy.}
         serverId: {type: string, format: uuid}

@@ -77,7 +77,7 @@ def run(root):
             accounts[name]=req("POST","/users",admin,{"username":name,"password":password},201,{"Idempotency-Key":unique()})[0]["id"]
         a=device("alice");a2=device("alice");bob=device("bob")
         group={"id":"progress","title":"Campaign","category":"progress","recommended":True,"bindings":[{"id":"native","status":"approved","platform":"linux/x86_64","hostPlatform":"linux/x86_64","runtime":"native","formatId":"profiles","mode":"observed","sources":[{"id":"slots","type":"directory","root":"install","path":"Save","depth":0,"include":["Save{digits}.usa"],"exclude":[]}]}]}
-        manifest={"version":1,"groups":[group,{**group,"id":"controls","title":"Control bindings","category":"controls","bindings":[{**group["bindings"][0],"formatId":"properties","sources":[{"id":"input","type":"iniProperties/1","root":"install","path":"Config/User.ini","encoding":"utf8-bom-optional","case":"ascii-insensitive","properties":[{"section":"Input","key":"Space","allowedValues":["Jump","Use"]}]}]}]}]}
+        manifest={"version":1,"groups":[group,{**group,"id":"controls","title":"Control bindings","category":"controls","recommended":False,"bindings":[{**group["bindings"][0],"formatId":"properties","sources":[{"id":"input","type":"iniProperties/1","root":"install","path":"Config/User.ini","encoding":"utf8-bom-optional","case":"ascii-insensitive","properties":[{"section":"Input","key":"Space","allowedValues":["Jump","Use"]}]}]}]}]}
         for title in ["Secondary","Synthetic"]:
             app=req("POST","/apps",admin,{"name":title},201,{"Idempotency-Key":unique()})[0]["id"]
             rel=req("POST",f"/apps/{app}/releases",admin,{"buildPlatform":"linux/x86_64","version":"1"},201,{"Idempotency-Key":unique()})[0]["id"]
@@ -102,14 +102,14 @@ def run(root):
         assert req("GET",f"/me/user-data/apps/{app}/declaration?releaseId={rel}&hostPlatform=linux%2Fx86_64&runtime=native",a)[0]["groups"]==[]
         supported=req("POST",f"/apps/{app}/releases",admin,{"buildPlatform":"linux/x86_64","version":"v227k_15"},201,{"Idempotency-Key":unique()})[0]["id"]
         matching=req("GET",f"/me/user-data/apps/{app}/declaration?releaseId={supported}&hostPlatform=linux%2Fx86_64&runtime=native",admin)[0]["groups"]
-        assert len(matching)==1 and not matching[0]["enabled"] and matching[0]["binding"]["status"]=="approved"
+        assert len(matching)==1 and matching[0]["enabled"] and matching[0]["binding"]["status"]=="approved"
         write_manifest(manifest)
         base=f"/me/user-data/apps/{app}"
         env={"releaseId":rel,"hostPlatform":"linux/x86_64","runtime":"native"}
         discovery=base+f"/declaration?releaseId={rel}&hostPlatform=linux%2Fx86_64&runtime=native"
         assert req("GET",discovery.replace("native","proton"),a)[0]["groups"]==[]
         plans=req("GET",discovery,a)[0]["groups"]
-        assert len(plans)==2 and not plans[0]["enabled"]
+        assert len(plans)==2 and plans[0]["enabled"]
         rel_doc=f"/releases/{rel}/declarations"
         def refine(overrides,status=200):
             req("PUT",rel_doc,admin,{"data":{"appDepot":{"userDataOverrides":overrides}}},status,{"If-Match":req("GET",rel_doc,admin)[1]["etag"]})
@@ -127,8 +127,23 @@ def run(root):
         endpoint=base+"/groups/progress/formats/profiles"
         pref=base+"/groups/progress/preferences/native"
         approval={"env":env,"scopeDigest":plans[0]["scopeDigest"],"enabled":True}
-        req("PUT",pref,a,approval,204)
-        assert not req("GET",discovery,bob)[0]["groups"][0]["enabled"]
+        session,headers=req("POST","/auth/sessions",body={"username":"alice","password":password})
+        browser={"Cookie":headers["set-cookie"].split(";")[0],"X-CSRF-Token":session["csrfToken"]}
+        pat={"Authorization":"Bearer "+req("PUT","/me/token",a)[0]["token"]}
+        req("GET",discovery,pat,status=403)
+        req("PUT",base+"/policy",pat,{"enabled":False},403)
+        req("GET",discovery,status=401)
+        for policy in ["/admin/user-data/policy",f"/admin/user-data/apps/{app}/policy"]:
+            req("PUT",policy,bob,{"enabled":False},403)
+            req("PUT",policy,admin,{"enabled":False})
+            assert req("GET",discovery,bob)[0]["groups"][0]["policyState"]=="disabledByAdministrator"
+            req("PUT",policy,admin,{"enabled":True})
+        req("PUT",base+"/policy",bob,{"enabled":False},204)
+        assert req("GET",discovery,bob)[0]["groups"][0]["policyState"]=="disabledByUser"
+        assert req("GET",discovery,a)[0]["groups"][0]["enabled"]
+        req("PUT",base+"/policy",bob,{"enabled":True},204)
+        assert plans[1]["policyState"]=="disabledByDefault"
+        assert req("GET",discovery,bob)[0]["groups"][0]["policyState"]=="enabledByDefault"
         req("GET",endpoint+"/head",status=401)
         def prepare(actor,content,parent,deleted=None,path=endpoint,index=0,name="Save1.usa",status=200):
             inv=[] if content is None else [{"source":"slots" if index==0 else "input","key":name,"size":len(content),"sha256":hashlib.sha256(content).hexdigest()}]
@@ -152,6 +167,20 @@ def run(root):
         assert commit(a,up["uploadId"],201)["revisionId"]==first
         loc=endpoint+"/revisions/"+first+"/entries/0/content"
         assert req("GET",loc,a,raw=True)[0]==marker
+        # A live upload cannot outlast an administrative or personal suspension.
+        for route in ["/admin/user-data/policy",f"/admin/user-data/apps/{app}/policy",base+"/policy"]:
+            personal=route==base+"/policy"
+            actor=a if personal else admin
+            pending=prepare(a,b"staged",first)["uploadId"]
+            put(a,pending,b"staged")
+            req("PUT",route,actor,{"enabled":False},204 if personal else 200)
+            commit(a,pending,404)
+            prepare(a,marker,first,status=409)
+            req("GET",loc,a,status=409)
+            assert req("GET",loc,browser,raw=True)[0]==marker
+            req("PUT",route,actor,{"enabled":True},204 if personal else 200)
+            commit(a,pending,404)
+            assert req("GET",loc,a,raw=True)[0]==marker
         partial=prepare(a,b"abandoned-body",first)["uploadId"]
         put(a,partial,b"abandoned-body")
         db.execute("update save_uploads set expires=0 where id=?",(partial,))
@@ -216,6 +245,7 @@ def run(root):
         assert req("GET",discovery,a)[0]["groups"][0]["enabled"] is False
         if os.environ.get("CLOUD_BROWSER"):
             subprocess.run(["node",str(assets.parent/"tests/cloud-browser.mjs"),origin,app],env={**os.environ,"CLOUD_FIXTURE_PASSWORD":password},check=True)
+        req("PUT",base+"/policy",bob,{"enabled":False},204)
         # A Portal download includes a usable SQLite library, but no private rows or free-page remnants.
         op=req("POST","/backups",admin,status=202,extra={"Idempotency-Key":unique()})[0]
         for _ in range(200):
@@ -243,7 +273,8 @@ def run(root):
         assert req("GET","/me",a)[0]["serverId"]==server_id
         assert req("GET",loc,a,raw=True)[0]==marker
         assert req("GET",ini+"/head",a)[0]["head"]["id"]==ini_rev
-        req("GET",loc,bob,status=404)
+        req("GET",loc,bob,status=409)
+        assert req("GET",discovery,bob)[0]["personalAppEnabled"] is False
         account_path="/users/"+accounts["alice"]
         def account_change(method,payload,status=200):
             etag=req("GET",account_path,admin)[1]["etag"]
@@ -277,6 +308,13 @@ def run(root):
         assert decide(conflict,latest,"keepHead")["revisionId"]==latest
         req("GET",endpoint+"/revisions/"+common,a,status=404)
         assert req("GET",endpoint+"/head",a)[0]["head"]["id"]==latest
+        source=group["bindings"][0]["sources"][0]
+        source.update(depth=0,exclude=["Save9.usa"])
+        write_manifest(manifest)
+        assert req("GET",discovery,admin)[0]["groups"][0]["policyState"]=="enabledByDefault"
+        source["exclude"]=[]
+        write_manifest(manifest)
+        assert req("GET",discovery,admin)[0]["groups"][0]["policyState"]=="reviewRequired"
     print("Cloud Saves HTTP isolation, consent, file/INI, conflict, restore, deletion and backup passed")
 
 if __name__=="__main__":

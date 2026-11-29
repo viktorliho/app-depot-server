@@ -848,4 +848,4 @@ Guests omit both Authorization and the session cookie. When enabled, guests can 
 
 Use the [OpenAPI schemas](openapi.yaml) for field types and Problem Details. Password login and pairing issue independent device sessions. Existing PATs use the same Bearer header and require no conversion.
 
-Personal synchronization routes and device behavior are specified in the [Cloud Saves Client contract](client-user-data.md).
+Capabilities advertise userDataPolicyVersion 1 for effective Cloud Saves defaults. The declaration response supplies enabled and policyState per applicable group. Personal synchronization routes and device behavior are specified in the [Cloud Saves Client contract](client-user-data.md).

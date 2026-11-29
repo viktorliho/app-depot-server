@@ -29,7 +29,7 @@ Browse selects all available targets by default. Add to server creates a private
 
 The DMG reader extracts a declared HFS+ subtree through sandboxed 7-Zip without mounting a volume. The Server writes regular files and preserves executable bits. It excludes the external Applications shortcut outside the bundle and rejects internal links. See [Tree Identity](../docs/tree-identity.md#future-relative-links).
 
-Recipes can supply a UserDataManifestV1 template. See the [declaration and adoption contract](../docs/user-data.md).
+Catalog refresh can adopt a verified UserDataManifestV1 template on existing Store Apps independently of acquisition. Customized declarations and expanded scopes remain available for review. See the [declaration and adoption contract](../docs/user-data.md).
 
 
 A candidate GitHub selector can specify an exact `tag` or explicitly set `include_prereleases` when searching release pages. The optional `asset_template` is an exact filename with at most one literal `{tag}` substitution, in addition to the prefix and suffix checks. The release asset list excludes GitHub-generated source archives. The `tar.gz` format uses the same bounded streaming libarchive extraction as `tar.bz2`. These extensions require a Server that understands the fields and archive format. Files in `store/candidates/` are outside the active catalog.

@@ -307,7 +307,10 @@ async fn list(State(state): State<Store>, headers: HeaderMap) -> Result<Json<Val
 }
 
 async fn refresh(State(state): State<Store>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
-    admin(&state, &headers, true).await?;
+    let actor = authorize(&state.auth, &headers, true).await?;
+    if !actor.server_admin {
+        return Err(CatalogError::Forbidden.into());
+    }
     let permit = state.refresh.clone().try_acquire_owned().map_err(|_| {
         ApiError::problem(
             StatusCode::CONFLICT,
@@ -328,6 +331,14 @@ async fn refresh(State(state): State<Store>, headers: HeaderMap) -> Result<Json<
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(CatalogError::Sql)?;
+    crate::auth::check_current_credential(&mut tx, &state.auth, &headers, &actor.id).await?;
+    if !sqlx::query_scalar::<_, bool>("SELECT server_admin FROM users WHERE id=?")
+        .bind(&actor.id)
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        return Err(CatalogError::Forbidden.into());
+    }
     let prior: Option<(i64, String, String)> =
         sqlx::query_as("SELECT generation,digest,recipes FROM store_catalogs WHERE source=?")
             .bind(&state.base)
@@ -351,6 +362,7 @@ async fn refresh(State(state): State<Store>, headers: HeaderMap) -> Result<Json<
     }
     sqlx::query("INSERT INTO store_catalogs(source,generation,digest,recipes,refreshed_at) VALUES(?,?,?,?,unixepoch()) ON CONFLICT(source) DO UPDATE SET generation=excluded.generation,digest=excluded.digest,recipes=excluded.recipes,refreshed_at=unixepoch()")
         .bind(&state.base).bind(generation).bind(hash).bind(json!(recipes).to_string()).execute(&mut *tx).await.map_err(CatalogError::Sql)?;
+    refresh_templates(&mut tx, &state.base, &recipes).await?;
     tx.commit().await.map_err(CatalogError::Sql)?;
     list(State(state), headers).await
 }
@@ -502,6 +514,114 @@ async fn knowledge(
     } else {
         Value::Null
     }))
+}
+// A refresh may change wording, but widening the set of default scopes
+// requires an operator review. Compare with the actual managed document.
+fn compatible_template(previous: &Value, next: &Value) -> bool {
+    use app_depot_infrastructure::user_data::{within_scope, Manifest};
+    let (Ok(old), Ok(new)) = (Manifest::parse(previous), Manifest::parse(next)) else {
+        return false;
+    };
+    // Removing entire groups or bindings may strand Release refinements.
+    old.groups.len() == new.groups.len()
+        && new.groups.iter().all(|g| {
+            old.groups.iter().any(|p| {
+                p.id == g.id
+                    && p.category == g.category
+                    && (!g.recommended || p.recommended)
+                    && g.bindings.len() == p.bindings.len()
+                    && g.bindings
+                        .iter()
+                        .all(|b| p.bindings.iter().any(|o| within_scope(b, o)))
+            })
+        })
+}
+async fn refresh_templates(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    source: &str,
+    recipes: &[Value],
+) -> Result<(), ApiError> {
+    for recipe in recipes {
+        if recipe["availability"] == "available" && recipe.get("userData").is_some() {
+            refresh_user_data(tx, source, recipe).await?;
+        }
+    }
+    Ok(())
+}
+async fn adopt_cached_templates(s: &Store) -> Result<(), ApiError> {
+    let mut tx = s.auth.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let saved: Option<String> =
+        sqlx::query_scalar("SELECT recipes FROM store_catalogs WHERE source=?")
+            .bind(&s.base)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if let Some(saved) = saved {
+        let recipes: Vec<Value> = serde_json::from_str(&saved).map_err(|_| invalid())?;
+        refresh_templates(&mut tx, &s.base, &recipes).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+async fn refresh_user_data(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    source: &str,
+    recipe: &Value,
+) -> Result<(), ApiError> {
+    let id = recipe["id"].as_str().ok_or_else(invalid)?;
+    let template = &recipe["userData"];
+    let manifest = app_depot_infrastructure::user_data::Manifest::parse(template)?;
+    if !manifest
+        .groups
+        .iter()
+        .flat_map(|g| &g.bindings)
+        .any(|b| b.status == "approved")
+    {
+        return Ok(());
+    }
+    let managed = sqlx::query(
+        "SELECT p.app,v.data_json FROM store_products p
+         JOIN declaration_documents d ON d.resource_id=p.app AND d.scope='App'
+         JOIN declaration_revisions v ON v.id=d.revision_id WHERE p.source=? AND p.id=?",
+    )
+    .bind(source)
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(row) = managed else { return Ok(()) };
+    let app: &str = row.get("app");
+    let mut doc: Value = serde_json::from_str(row.get("data_json")).map_err(|_| invalid())?;
+    if !doc.is_object() || doc.get("appDepot").is_some_and(|d| !d.is_object()) {
+        return Ok(());
+    }
+    let provenance = json!({"source":publication(source),"recipeId":id,"revision":recipe["revision"],"digest":digest(template.to_string().as_bytes())});
+    if let Some(current) = doc.pointer("/appDepot/userData") {
+        let prior = &doc["appDepot"]["userDataSource"];
+        if current == template && prior == &provenance {
+            return Ok(());
+        }
+        if prior["source"] != publication(source)
+            || prior["recipeId"] != id
+            || prior["digest"] != digest(current.to_string().as_bytes())
+            || !compatible_template(current, template)
+        {
+            return Ok(());
+        }
+    } else {
+        let removed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM declaration_revisions WHERE scope='App'
+             AND resource_id=? AND json_type(data_json,'$.appDepot.userData') IS NOT NULL)",
+        )
+        .bind(app)
+        .fetch_one(&mut **tx)
+        .await?;
+        if removed {
+            return Ok(());
+        }
+    }
+    doc["appDepot"]["userData"] = template.clone();
+    doc["appDepot"]["userDataSource"] = provenance;
+    app_depot_infrastructure::declarations::append(tx, "App", app, &doc).await?;
+    Ok(())
 }
 async fn adopt_knowledge(
     State(s): State<Store>,
@@ -1209,6 +1329,12 @@ async fn run(s: &Store, r: sqlx::sqlite::SqliteRow) -> Result<(), String> {
 
 pub(crate) async fn worker(s: Store, boundary: Arc<tokio::sync::RwLock<()>>) {
     let pool = &s.auth.pool;
+    {
+        let _guard = boundary.read().await;
+        if adopt_cached_templates(&s).await.is_err() {
+            eprintln!("Could not adopt cached Store declarations; a catalog refresh will retry");
+        }
+    }
     loop {
         let _guard = boundary.read().await;
         // Claim and read the same row atomically, including its pinned pending

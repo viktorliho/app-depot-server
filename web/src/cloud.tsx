@@ -14,7 +14,7 @@ type Build = {appId:string; name:string; releaseId:string; version:string|null; 
 type Stream = {appId:string; name:string; groupId:string; formatId:string; head:string|null}
 type Overview = {builds:Build[]; streams:Stream[]; bytesUsed:number; bytesLimit:number}
 type Environment = {releaseId:string; hostPlatform:string; runtime:string}
-type Plan = {groupId:string; title:string; description:string; category:string; recommended:boolean; binding:Binding; enabled:boolean; scopeDigest:string; env:Environment}
+type Plan = {policyState:string;groupId:string; title:string; description:string; category:string; recommended:boolean; binding:Binding; enabled:boolean; scopeDigest:string; env:Environment}
 type Revision = {id:string; createdAt:number; deviceId:string|null; conflict:boolean; restoredFrom:string|null}
 const own = '/me/user-data'
 const groupPath = (item:Stream) => own+'/apps/'+item.appId+'/groups/'+item.groupId+'/formats/'+item.formatId
@@ -58,6 +58,19 @@ function History({stream,changed}:{stream:Stream;changed:()=>void}) {
       {details===r.id&&<RevisionEntries base={base} id={r.id}/>}</li>)}</ul>
     <button className="button button-danger" disabled={busy} onClick={()=>void act('delete')}>Delete cloud history</button></section>
 }
+export function AdminCloudPolicy({app}:{app?:string}) {
+  const csrf=useAuth().state.session!.csrfToken
+  const path='/admin/user-data/'+(app?'apps/'+app+'/':'')+'policy'
+  const policy=useResource(path,signal=>apiRequest<{enabled:boolean}>(path,{signal,authenticated:true}).then(r=>r.value))
+  const [error,setError]=useState<unknown>()
+  const [busy,setBusy]=useState(false)
+  async function toggle(){
+    setBusy(true);setError(undefined)
+    try{await apiRequest(path,{method:'PUT',authenticated:true,csrf,...jsonBody({enabled:!policy.value!.enabled})});policy.retry()}catch(e){setError(e)}finally{setBusy(false)}
+  }
+  return <section className="panel"><h2>Cloud Saves policy</h2>{policy.value&&<label><input type="checkbox" checked={policy.value.enabled} disabled={busy} onChange={()=>void toggle()}/> Allow synchronization {app?'for this application':'on this server'}</label>}{(error||policy.error)?<ProblemNotice error={error||policy.error}/>:null}</section>
+}
+const policyLabels:Record<string,string>={enabledByDefault:'Enabled by default',explicitlyEnabled:'Enabled by you',disabledByDefault:'Optional · disabled by default',disabledByUser:'Disabled by you',disabledByAdministrator:'Disabled by administrator',unsupported:'Unsupported binding',reviewRequired:'Scope review required'}
 function AvailableGroups({build}:{build:Build}) {
   const csrf=useAuth().state.session!.csrfToken
   const [host,setHost]=useState(build.platform??'linux/x86_64')
@@ -66,18 +79,22 @@ function AvailableGroups({build}:{build:Build}) {
   const [busy,setBusy]=useState(false)
   const path=own+'/apps/'+build.appId
   const url=path+'/declaration?'+new URLSearchParams({releaseId:build.releaseId,hostPlatform:host,runtime})
-  const plans=useResource(url,signal=>apiRequest<{groups:Plan[]}>(url,{authenticated:true,signal}).then(r=>r.value.groups))
+  const plans=useResource(url,signal=>apiRequest<{groups:Plan[];personalAppEnabled:boolean;administrativelyEnabled:boolean}>(url,{authenticated:true,signal}).then(r=>r.value))
   async function toggle(p:Plan){
     setError(undefined);setBusy(true)
     try{await apiRequest(path+'/groups/'+p.groupId+'/preferences/'+p.binding.id,{method:'PUT',csrf,authenticated:true,...jsonBody({env:p.env,scopeDigest:p.scopeDigest,enabled:!p.enabled})})
       plans.retry()
     }catch(e){setError(e)}finally{setBusy(false)}
   }
-  return <><div className="form-actions"><label>Host platform<select value={host} onChange={e=>setHost(e.target.value)}>{platforms.map(p=><option key={p} value={p}>{platformName(p)}</option>)}</select></label>
+  async function toggleApp(){
+    setBusy(true);setError(undefined)
+    try{await apiRequest(path+'/policy',{method:'PUT',authenticated:true,csrf,...jsonBody({enabled:!plans.value!.personalAppEnabled})});plans.retry()}catch(e){setError(e)}finally{setBusy(false)}
+  }
+  return <>{plans.value&&<label><input type="checkbox" disabled={busy} checked={plans.value.personalAppEnabled} onChange={()=>void toggleApp()}/> Use Cloud Saves for this application</label>}<div className="form-actions"><label>Host platform<select value={host} onChange={e=>setHost(e.target.value)}>{platforms.map(p=><option key={p} value={p}>{platformName(p)}</option>)}</select></label>
     <label>Execution runtime<select value={runtime} onChange={e=>setRuntime(e.target.value)}>{['native','wine','proton'].map(x=><option key={x}>{x}</option>)}</select></label></div>
-    {plans.loading?<LoadingState/>:plans.error?<ProblemNotice error={plans.error}/>:!plans.value?.length?<p>No binding for this environment.</p>:plans.value.map(p=><article className="panel" key={p.groupId}>
-      <h3>{p.title}</h3><p>{p.category} · {p.binding.mode}{p.recommended?' · Recommended':''}</p><p>{p.description}</p><ScopeList binding={p.binding}/>
-      {p.binding.status!=='approved'?<p>Candidate awaiting verification</p>:<button className={p.enabled?'button button-secondary':'button button-primary'} disabled={busy} onClick={()=>void toggle(p)}>{p.enabled?'Disable synchronization':'Approve this scope'}</button>}
+    {plans.loading?<LoadingState/>:plans.error?<ProblemNotice error={plans.error}/>:!plans.value?.groups.length?<p>No binding for this environment.</p>:plans.value.groups.map(p=><article className="panel" key={p.groupId}>
+      <h3>{p.title}</h3><p>{p.category} · {p.binding.mode}{p.recommended?' · Recommended':''}</p><p>{p.description}</p><p>{policyLabels[p.policyState]}</p><details><summary>Synchronization scope</summary><ScopeList binding={p.binding}/></details>
+      {p.binding.status!=='approved'?<p>Candidate awaiting verification</p>:<button className={p.enabled?'button button-secondary':'button button-primary'} disabled={busy||!plans.value?.personalAppEnabled||!plans.value?.administrativelyEnabled} onClick={()=>void toggle(p)}>{p.enabled?'Disable synchronization':p.policyState==='reviewRequired'?'Approve reviewed scope':'Enable synchronization'}</button>}
     </article>)}{error!==undefined&&<ProblemNotice error={error}/>}</>
 }
 export function CloudPage(){

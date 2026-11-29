@@ -358,26 +358,48 @@ os.execv(os.environ["FIXTURE_REAL_CURL"],[os.environ["FIXTURE_REAL_CURL"],*sys.a
         recipe["revision"]=5
         recipe["userData"]=json.loads((repo/"store/v3/recipes/org.oldunreal.unreal-gold.json").read_text())["userData"]
         recipe["userData"]["groups"][0]["bindings"][0]["releaseVersion"]="v4"
-        index(7,["demo","another"])
-        api("POST","/admin/store/refresh")
         app=first["app"]
-        template=api("GET",f"/admin/store/apps/{app}/user-data")
-        assert template["recipeRevision"]==5 and template["userData"]==recipe["userData"]
         url=f"/apps/{app}/declarations"
-        expected=api("GET",url)["revisionId"]
+        prior=api("GET",url)["revisionId"]
         downloads=Handler.downloads
         releases=api("GET",f"/apps/{app}/releases")["items"]
-        rejected(412,"POST","/admin/store/demo/user-data",dict(recipeRevision=5,appRevision="stale-review"))
-        approved=api("POST","/admin/store/demo/user-data",dict(recipeRevision=5,appRevision=expected))
-        assert approved["revisionId"]!=expected
-        assert api("GET",url)["data"]["appDepot"]["userDataSource"]["revision"]==5
-        assert approved==api("POST","/admin/store/demo/user-data",dict(recipeRevision=5,appRevision=expected))
+        index(7,["demo","another"])
+        api("POST","/admin/store/refresh")
+        adopted=api("GET",url)
+        assert adopted["revisionId"]!=prior and adopted["data"]["appDepot"]["userData"]==recipe["userData"]
+        assert adopted["data"]["appDepot"]["userDataSource"]["revision"]==5
+        api("POST","/admin/store/refresh")
+        assert api("GET",url)==adopted
         assert releases==api("GET",f"/apps/{app}/releases")["items"] and Handler.downloads==downloads
         index(8,["demo","another","fresh"])
         api("POST","/admin/store/refresh")
         api("POST","/admin/store/fresh/add",{"platforms":["linux/x86_64"]})
         fresh=next(b for b in api("GET","/admin/store/observations") if b["product"]=="fresh")
         assert api("GET",f"/apps/{fresh['app']}/declarations")["data"]["appDepot"]["userData"]==recipe["userData"]
+        recipe["revision"]=6
+        recipe["userData"]["groups"][0]["title"]="Revised label"
+        index(9,["demo","another","fresh"])
+        api("POST","/admin/store/refresh")
+        managed=api("GET",url)
+        assert managed["data"]["appDepot"]["userData"]==recipe["userData"]
+        recipe["revision"]=7
+        recipe["userData"]["groups"][0]["bindings"][0]["sources"][0]["depth"]=1
+        index(10,["demo","another","fresh"])
+        api("POST","/admin/store/refresh")
+        assert api("GET",url)==managed
+        with browser.open(urllib.request.Request(server+"/api/v1"+url,headers=headers)) as response:
+            etag=response.headers["ETag"]
+        custom=managed["data"]
+        custom["appDepot"]["userData"]["groups"][0]["title"]="My campaign"
+        request=urllib.request.Request(server+"/api/v1"+url,method="PUT",headers={**headers,"If-Match":etag},data=json.dumps({"data":custom}).encode())
+        with browser.open(request) as response: assert response.status==200
+        api("POST","/admin/store/refresh")
+        assert api("GET",url)["data"]==custom
+        recipe["revision"]=8
+        recipe["userData"]["groups"][0]["bindings"][0]["sources"][0]["depth"]=0
+        index(11,["demo","another","fresh"])
+        api("POST","/admin/store/refresh")
+        assert api("GET",url)["data"]==custom
         print("Catalog refresh, standard app, launch resolution, update, deduplication and restart recovery passed")
     finally:
         child.terminate()

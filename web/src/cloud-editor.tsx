@@ -1,3 +1,4 @@
+import {AdminCloudPolicy} from './cloud'
 import { useState } from 'react'
 import { Link, useOutletContext } from 'react-router'
 import { apiRequest, jsonBody, resource, type Declaration, type DepotApp } from './api'
@@ -9,7 +10,7 @@ import type { Binding, Group, Manifest, Source } from './cloud'
 
 const blankSource = ():Source=>({id:'slots',root:'install',path:'Save',type:'directory',depth:0,include:['*.sav'],exclude:[]})
 const blankBinding = ():Binding=>({id:'native',status:'candidate',platform:'linux/x86_64',hostPlatform:'linux/x86_64',runtime:'native',formatId:'native-v1',mode:'observed',sources:[blankSource()]})
-const blankGroup = ():Group=>({id:'progress',title:'Game progress',category:'progress',recommended:false,bindings:[blankBinding()]})
+const blankGroup = ():Group=>({id:'progress',title:'Game progress',category:'progress',recommended:true,bindings:[blankBinding()]})
 const options=(values:string[])=>values.map(s=><option key={s}>{s}</option>)
 const split=(s:string)=>s.split('\n').map(v=>v.trim()).filter(Boolean)
 function SourceForm({source:s,update}:{source:Source;update:(s:Source)=>void}){
@@ -70,7 +71,7 @@ function Editor({app,doc,etag,reload}:{app:DepotApp;doc:Declaration;etag:string;
     <label>Group title<input value={g.title} onChange={e=>changeGroup(i,{title:e.target.value})}/></label>
     <label>Description<textarea value={g.description??''} onChange={e=>changeGroup(i,{description:e.target.value})}/></label>
     <label>Category<select value={g.category} onChange={e=>changeGroup(i,{category:e.target.value})}>{options(['progress','controls','preferences','custom'])}</select></label>
-    <label><input type="checkbox" checked={g.recommended} onChange={e=>changeGroup(i,{recommended:e.target.checked})}/> Recommend to users</label>
+    <label><input type="checkbox" checked={g.recommended} onChange={e=>changeGroup(i,{recommended:e.target.checked})}/> Enable by default</label>
     {g.bindings.map((b,j)=>{
       const edit=(v:Partial<Binding>)=>changeGroup(i,{bindings:g.bindings.map((x,n)=>n===j?{...x,...v}:x)})
       return <fieldset className="form-stack" key={j}><legend>Binding {j+1}</legend>
@@ -98,5 +99,5 @@ export function CloudEditor(){
   const session=useAuth().state.session!
   const doc=useResource('cloud-editor:'+app.id,signal=>resource<Declaration>('/apps/'+app.id+'/declarations',signal))
   if(!session.user.serverAdmin&&session.user.id!==app.ownerId)return <PageHeader title="Access denied"/>
-  return <><PageHeader title="User Data" description={app.name}/>{doc.loading?<LoadingState/>:doc.error?<ProblemNotice error={doc.error}/>:<Editor key={doc.value!.value.revisionId} app={app} doc={doc.value!.value} etag={doc.value!.etag} reload={doc.retry}/>}</>
+  return <><PageHeader title="User Data" description={app.name}/>{session.user.serverAdmin&&<AdminCloudPolicy app={app.id}/>} {doc.loading?<LoadingState/>:doc.error?<ProblemNotice error={doc.error}/>:<Editor key={doc.value!.value.revisionId} app={app} doc={doc.value!.value} etag={doc.value!.etag} reload={doc.retry}/>}</>
 }

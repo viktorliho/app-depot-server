@@ -7,8 +7,8 @@ All routes below are relative to /api/v1. Let A be /me/user-data/apps/{app}, G b
 | Method and route | Contract |
 | --- | --- |
 | GET /me/user-data | Accessible builds, personal streams and private byte usage. |
-| GET A/declaration?releaseId=…&hostPlatform=…&runtime=… | Version and groups, with binding, effective consent, environment, scopeDigest and declaration revision IDs. A nonmatching environment returns no applicable group. |
-| PUT G/preferences/{binding} | Send env, scopeDigest and enabled after review. 204. |
+| GET A/declaration?releaseId=…&hostPlatform=…&runtime=… | Version and groups, with binding, effective policy, environment, scopeDigest and declaration revision IDs. A nonmatching environment returns no applicable group. |
+| PUT G/preferences/{binding} | Send env, scopeDigest and enabled for an explicit choice. 204. |
 | GET S/head | head is null or revision metadata. |
 | GET S/revisions | items includes retained historical and conflicting versions. |
 | GET S/revisions/{rev} | Metadata, inventory and explicit deleted entries. |
@@ -20,6 +20,12 @@ All routes below are relative to /api/v1. Let A be /me/user-data/apps/{app}, G b
 | DELETE S/data | Supply confirmGroup and expectedHead (nullable). Successful whole-stream deletion returns 204. |
 
 A 409 problem with code scope_changed requires renewed discovery and explicit review, incomplete_upload requires missing bytes. A conflict snapshot has a structured publication result. Handle 400 malformed selection, 401 expired credential, 403 forbidden, 404 inaccessible/missing resources, 409 conflicting retry/precondition, 422 invalid declaration, 429 busy, 507 quota. After an expired upload or uncertain result refetch the head and retained revisions before retry. Reuse an idempotency key only for the same request and identity. Do not retry quota or consent failures blindly.
+
+## Effective defaults and Client M8
+
+Discover **userDataPolicyVersion: 1** on capabilities. With this extension, declaration discovery also returns administrativelyEnabled and personalAppEnabled. Each plan's enabled boolean is authoritative. The additive policyState tells interfaces why: enabledByDefault, explicitlyEnabled, disabledByDefault, disabledByUser, disabledByAdministrator, unsupported or reviewRequired. PUT A/policy with {"enabled":false} opts this account out for the whole App (204); true removes that opt-out. The existing binding preference endpoint disables the group across builds; enabling approves that exact digest. Administrative GET/PUT /admin/user-data/policy and /admin/user-data/apps/{app}/policy return {"enabled":boolean}. PUT accepts the same object and requires Server Admin. On older Servers retain the explicit-grant flow.
+
+M8 Core's play lifecycle iterates already registered local cloud_bindings. Discover applicable groups for a new installed generation before launch and after authenticated reconnection, even when that table is empty. Register an effectively enabled group without issuing a grant only when paths are demonstrably owned by this account or pristine for this installation. Record ownership atomically under the installation generation and verified Server/user IDs. Never use the explicit transfer/import path to auto-claim overlapping, unowned or previous-account paths. Keep the existing import decision for those cases. Recheck returned enabled, exact scope, credentials, generation and runtime before resuming work. A missing binding is unsupported. A 409 scope_changed requires rediscovery; 409 sync_disabled suspends synchronized reads and head changes. Discard stale stages on opt-out, handle a 404 on a discarded upload and retain local playable data. An offline cached state cannot authorize upload. Desktop and Decky should display opt-out and exceptional ownership/conflict review through shared Core. Automatic server eligibility alone does not register the local installation.
 
 ## Shared Client Core responsibilities
 

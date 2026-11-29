@@ -1,3 +1,4 @@
+import {AdminCloudPolicy} from './cloud'
 import { NewPassword, validPassword } from './password'
 import { MetadataSettings } from './enrichment'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
@@ -157,6 +158,6 @@ export function ServerSettingsPage() {
       {error !== undefined && <ProblemNotice error={error} />}{notice && <p className="success-notice" role="status">{notice}</p>}
       <p className="subtle">TLS, proxy trust, data-root paths, container UID/GID and other deployment settings are configured outside this page and may require a container restart.</p>
     </section>}
-    <MetadataSettings/>
+    <AdminCloudPolicy/><MetadataSettings/>
   </>
 }

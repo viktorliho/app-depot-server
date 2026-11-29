@@ -231,6 +231,20 @@ pub async fn restore(
                 if modern && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM save_streams) OR EXISTS(SELECT 1 FROM save_grants)").fetch_one(&pool).await? {
                     return Err(RestoreError::PrivateDataPresent);
                 }
+                let policies: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='save_app_optouts')",
+                )
+                .fetch_one(&pool)
+                .await?;
+                if policies
+                    && sqlx::query_scalar::<_, bool>(
+                        "SELECT EXISTS(SELECT 1 FROM save_app_optouts)",
+                    )
+                    .fetch_one(&pool)
+                    .await?
+                {
+                    return Err(RestoreError::PrivateDataPresent);
+                }
                 pool.close().await;
             }
             target_lock = Some(lock);

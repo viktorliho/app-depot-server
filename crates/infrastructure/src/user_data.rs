@@ -102,6 +102,77 @@ pub struct Property {
     #[serde(default)]
     pub allowed_values: Vec<String>,
 }
+/// Conservative inclusion test for an existing approved binding. Patterns are
+/// compared literally: accepting fewer known include patterns can only narrow
+/// the selection; interpreting arbitrary glob equivalence is unnecessary.
+pub fn within_scope(current: &Binding, original: &Binding) -> bool {
+    let same_environment = current.id == original.id
+        && current.status == original.status
+        && current.platform == original.platform
+        && current.host_platform == original.host_platform
+        && current.format_id == original.format_id
+        && current.runtime == original.runtime
+        && current.mode == original.mode
+        && (original.release_version.is_none()
+            || current.release_version == original.release_version);
+    same_environment
+        && current.sources.iter().all(|s| {
+            original.sources.iter().any(|o| {
+                if o.id != s.id || o.path != s.path || o.root != s.root {
+                    return false;
+                }
+                match (&s.selection, &o.selection) {
+                    (Selection::File, Selection::File) => true,
+                    (Selection::Files { files }, Selection::Files { files: prior }) => {
+                        files.iter().all(|f| prior.contains(f))
+                    }
+                    (
+                        Selection::Directory {
+                            depth,
+                            include,
+                            exclude,
+                        },
+                        Selection::Directory {
+                            depth: d,
+                            include: i,
+                            exclude: e,
+                        },
+                    ) => {
+                        depth <= d
+                            && include.iter().all(|x| i.contains(x))
+                            && e.iter().all(|x| exclude.contains(x))
+                    }
+                    (
+                        Selection::Ini {
+                            encoding,
+                            case,
+                            properties,
+                        },
+                        Selection::Ini {
+                            encoding: e,
+                            case: c,
+                            properties: p,
+                        },
+                    ) => {
+                        encoding == e
+                            && case == c
+                            && properties.iter().all(|v| {
+                                p.iter().any(|o| {
+                                    v.section == o.section
+                                        && v.key == o.key
+                                        && (o.allowed_values.is_empty()
+                                            || (!v.allowed_values.is_empty()
+                                                && v.allowed_values
+                                                    .iter()
+                                                    .all(|x| o.allowed_values.contains(x))))
+                                })
+                            })
+                    }
+                    _ => false,
+                }
+            })
+        })
+}
 fn unique<'a>(values: impl Iterator<Item = &'a str>) -> bool {
     let mut names = HashSet::new();
     values
@@ -490,6 +561,18 @@ impl Source {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn automatic_scope_changes_require_provable_containment() {
+        let base = serde_json::json!({"id":"native","formatId":"slot","status":"approved","platform":"linux/x86_64","hostPlatform":"linux/x86_64","runtime":"native","mode":"observed","sources":[{"id":"slot","root":"install","path":"Save","type":"directory","include":["*.sav","*.dat"],"exclude":["private.dat"],"depth":2}]});
+        let binding = |v: &Value| serde_json::from_value::<Binding>(v.clone()).unwrap();
+        let mut narrow = base.clone();
+        narrow["sources"][0]["include"] = serde_json::json!(["*.sav"]);
+        narrow["sources"][0]["depth"] = 1.into();
+        assert!(within_scope(&binding(&narrow), &binding(&base)));
+        assert!(!within_scope(&binding(&base), &binding(&narrow)));
+        narrow["sources"][0]["exclude"] = serde_json::json!([]);
+        assert!(!within_scope(&binding(&narrow), &binding(&base)));
+    }
     #[test]
     fn observed_file_contract() {
         let mut m = serde_json::json!({"version":1,"groups":[{"id":"story","category":"progress","recommended":true,"title":"Progress","bindings":[{"id":"native","formatId":"slot","status":"approved","platform":"linux/x86_64","hostPlatform":"linux/x86_64","runtime":"native","mode":"observed","sources":[{"id":"slot","root":"install","path":"Save/slot.bin","type":"file"}]}]}]});

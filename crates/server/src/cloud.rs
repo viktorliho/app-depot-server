@@ -146,10 +146,13 @@ struct Plan {
     binding: Binding,
     scope_digest: String,
     enabled: bool,
+    #[serde(default)]
+    policy_state: String,
 }
 async fn plans(c: &mut Context<'_>, app: &str, e: &Environment) -> Result<Vec<Plan>> {
     let r=sqlx::query("SELECT r.version,r.build_platform,ad.revision_id apprev,ard.data_json appdoc,rd.revision_id relrev,rrd.data_json reldoc FROM releases r JOIN apps a ON a.id=r.app_id JOIN users u ON u.id=? JOIN declaration_documents ad ON ad.scope='App' AND ad.resource_id=a.id JOIN declaration_revisions ard ON ard.id=ad.revision_id JOIN declaration_documents rd ON rd.scope='Release' AND rd.resource_id=r.id JOIN declaration_revisions rrd ON rrd.id=rd.revision_id WHERE r.app_id=? AND r.id=? AND (r.state='Published' OR a.owner_id=u.id OR u.server_admin)").bind(&c.user).bind(app).bind(&e.release_id).fetch_optional(&mut *c.tx).await?.ok_or_else(missing)?;
     let manifest = user_data::effective(&decode(r.get("appdoc"))?, &decode(r.get("reldoc"))?)?;
+    let (admin_enabled, app_opted_out) = policy(c, app).await?;
     let mut out = Vec::new();
     for g in manifest.groups {
         for b in g.bindings {
@@ -163,7 +166,38 @@ async fn plans(c: &mut Context<'_>, app: &str, e: &Environment) -> Result<Vec<Pl
                 continue;
             }
             let scope_digest = digest(encode(&(&g.id, &g.category, &b))?.as_bytes());
-            let enabled=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM save_grants WHERE owner=? AND app=? AND group_id=? AND binding=? AND scope=?)").bind(&c.user).bind(app).bind(&g.id).bind(&b.id).bind(&scope_digest).fetch_one(&mut *c.tx).await?;
+            let saved: Option<(bool,String)> = sqlx::query_as("SELECT enabled,scope FROM save_grants WHERE owner=? AND app=? AND group_id=? AND (enabled=0 OR binding=?) ORDER BY enabled LIMIT 1")
+                .bind(&c.user).bind(app).bind(&g.id).bind(&b.id).fetch_optional(&mut *c.tx).await?;
+            let ceilings:Vec<(String,String,bool)>=sqlx::query_as(
+                "SELECT b.category,b.definition,u.legacy_cloud_account AND EXISTS(
+                    SELECT 1 FROM cloud_default_scopes h WHERE h.app=b.app AND h.group_id=b.group_id AND h.binding=b.binding AND h.legacy)
+                 FROM cloud_default_scopes b JOIN users u ON u.id=?
+                 WHERE b.app=? AND b.group_id=? AND b.binding=? AND (b.release_id='' OR (b.release_id=? AND json_extract(b.definition,'$.formatId')=?))"
+            ).bind(&c.user).bind(app).bind(&g.id).bind(&b.id).bind(&e.release_id).bind(&b.format_id).fetch_all(&mut *c.tx).await?;
+            let safe_default = !ceilings.is_empty()
+                && ceilings.iter().all(|(category, definition, legacy)| {
+                    !legacy
+                        && category == &g.category
+                        && serde_json::from_str::<Binding>(definition)
+                            .is_ok_and(|old| user_data::within_scope(&b, &old))
+                });
+            let state = if b.status != "approved" {
+                "unsupported"
+            } else if !admin_enabled {
+                "disabledByAdministrator"
+            } else if app_opted_out {
+                "disabledByUser"
+            } else {
+                match saved {
+                    Some((false, _)) => "disabledByUser",
+                    Some((true, scope)) if scope == scope_digest => "explicitlyEnabled",
+                    Some(_) => "reviewRequired",
+                    None if !g.recommended => "disabledByDefault",
+                    None if safe_default => "enabledByDefault",
+                    None => "reviewRequired",
+                }
+            };
+            let enabled = matches!(state, "explicitlyEnabled" | "enabledByDefault");
             out.push(Plan {
                 env: e.clone(),
                 app_revision: r.get("apprev"),
@@ -176,10 +210,95 @@ async fn plans(c: &mut Context<'_>, app: &str, e: &Environment) -> Result<Vec<Pl
                 binding: b,
                 scope_digest,
                 enabled,
+                policy_state: state.into(),
             });
         }
     }
     Ok(out)
+}
+async fn policy(c: &mut Context<'_>, app: &str) -> Result<(bool, bool)> {
+    Ok(sqlx::query_as("SELECT s.cloud_enabled AND a.cloud_enabled, EXISTS(SELECT 1 FROM save_app_optouts WHERE app=a.id AND owner=?) FROM server_settings s,apps a WHERE s.id=1 AND a.id=?")
+        .bind(&c.user).bind(app).fetch_one(&mut *c.tx).await?)
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Policy {
+    enabled: bool,
+}
+async fn personal_policy(
+    State(s): State<AuthState>,
+    Path(app): Path<String>,
+    h: HeaderMap,
+    Json(p): Json<Policy>,
+) -> Result<StatusCode> {
+    let mut c = context(&s, &h, &app, true).await?;
+    if p.enabled {
+        sqlx::query("DELETE FROM save_app_optouts WHERE owner=? AND app=?")
+            .bind(&c.user)
+            .bind(&app)
+            .execute(&mut *c.tx)
+            .await?;
+    } else {
+        sqlx::query("INSERT OR IGNORE INTO save_app_optouts(owner,app) VALUES(?,?)")
+            .bind(&c.user)
+            .bind(&app)
+            .execute(&mut *c.tx)
+            .await?;
+        sqlx::query("DELETE FROM save_uploads WHERE result IS NULL AND stream IN (SELECT id FROM save_streams WHERE owner=? AND app=?)").bind(&c.user).bind(&app).execute(&mut *c.tx).await?;
+    }
+    c.tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn admin_policy(
+    State(s): State<AuthState>,
+    Path(params): Path<std::collections::HashMap<String, String>>,
+    h: HeaderMap,
+    method: axum::http::Method,
+    body: axum::body::Bytes,
+) -> Result<Json<Value>> {
+    let write = method == axum::http::Method::PUT;
+    let actor = authorize(&s, &h, write).await?;
+    let mut tx = s.pool.begin_with("BEGIN IMMEDIATE").await?;
+    check_current_credential(&mut tx, &s, &h, &actor.id).await?;
+    if !sqlx::query_scalar::<_, bool>("SELECT server_admin FROM users WHERE id=?")
+        .bind(actor.id)
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        return Err(CatalogError::Forbidden.into());
+    }
+    let app = params.get("app");
+    if write {
+        let p: Policy = serde_json::from_slice(&body).map_err(|_| invalid())?;
+        if let Some(app) = app {
+            sqlx::query("UPDATE apps SET cloud_enabled=? WHERE id=?")
+                .bind(p.enabled)
+                .bind(app)
+                .execute(&mut *tx)
+                .await?;
+        } else {
+            sqlx::query("UPDATE server_settings SET cloud_enabled=? WHERE id=1")
+                .bind(p.enabled)
+                .execute(&mut *tx)
+                .await?;
+        }
+        if !p.enabled {
+            sqlx::query("DELETE FROM save_uploads WHERE result IS NULL AND stream IN (SELECT id FROM save_streams WHERE ? IS NULL OR app=?)").bind(app).bind(app).execute(&mut *tx).await?;
+        }
+    }
+    let enabled: bool = if let Some(app) = app {
+        sqlx::query_scalar("SELECT cloud_enabled FROM apps WHERE id=?")
+            .bind(app)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(missing)?
+    } else {
+        sqlx::query_scalar("SELECT cloud_enabled FROM server_settings WHERE id=1")
+            .fetch_one(&mut *tx)
+            .await?
+    };
+    tx.commit().await?;
+    Ok(Json(json!({"enabled":enabled})))
 }
 async fn discover(
     State(s): State<AuthState>,
@@ -188,8 +307,9 @@ async fn discover(
     h: HeaderMap,
 ) -> Result<Json<Value>> {
     let mut c = context(&s, &h, &app, false).await?;
+    let (admin_enabled, app_opted_out) = policy(&mut c, &app).await?;
     Ok(Json(
-        json!({"version":1,"groups":plans(&mut c,&app,&e).await?}),
+        json!({"version":1,"administrativelyEnabled":admin_enabled,"personalAppEnabled":!app_opted_out,"groups":plans(&mut c,&app,&e).await?}),
     ))
 }
 #[derive(Deserialize)]
@@ -206,28 +326,27 @@ async fn grant(
     Json(g): Json<Grant>,
 ) -> Result<StatusCode> {
     let mut c = context(&s, &h, &app, true).await?;
-    sqlx::query("DELETE FROM save_uploads WHERE result IS NULL AND stream IN (SELECT id FROM save_streams WHERE owner=? AND app=? AND group_id=?) AND json_extract(plan,'$.binding.id')=? AND (?=0 OR json_extract(plan,'$.scopeDigest')!=?)").bind(&c.user).bind(&app).bind(&group).bind(&binding).bind(g.enabled).bind(&g.scope_digest).execute(&mut *c.tx).await?;
+    sqlx::query("DELETE FROM save_uploads WHERE result IS NULL AND stream IN (SELECT id FROM save_streams WHERE owner=? AND app=? AND group_id=?) AND (?=0 OR (json_extract(plan,'$.binding.id')=? AND json_extract(plan,'$.scopeDigest')!=?))").bind(&c.user).bind(&app).bind(&group).bind(g.enabled).bind(&binding).bind(&g.scope_digest).execute(&mut *c.tx).await?;
+    let p = plans(&mut c, &app, &g.env)
+        .await?
+        .into_iter()
+        .find(|p| {
+            p.group_id == group
+                && p.binding.id == binding
+                && p.binding.status == "approved"
+                && p.scope_digest == g.scope_digest
+        })
+        .ok_or_else(stale)?;
     if g.enabled {
-        let p = plans(&mut c, &app, &g.env)
-            .await?
-            .into_iter()
-            .find(|p| {
-                p.group_id == group
-                    && p.binding.id == binding
-                    && p.binding.status == "approved"
-                    && p.scope_digest == g.scope_digest
-            })
-            .ok_or_else(stale)?;
-        sqlx::query("INSERT INTO save_grants(owner,app,group_id,binding,scope,format) VALUES(?,?,?,?,?,?) ON CONFLICT(owner,app,group_id,binding) DO UPDATE SET scope=excluded.scope,format=excluded.format").bind(&c.user).bind(app).bind(group).bind(binding).bind(p.scope_digest).bind(p.binding.format_id).execute(&mut *c.tx).await?;
-    } else {
-        sqlx::query("DELETE FROM save_grants WHERE owner=? AND app=? AND group_id=? AND binding=?")
+        sqlx::query("DELETE FROM save_grants WHERE owner=? AND app=? AND group_id=? AND enabled=0")
             .bind(&c.user)
-            .bind(app)
-            .bind(group)
-            .bind(binding)
+            .bind(&app)
+            .bind(&group)
             .execute(&mut *c.tx)
             .await?;
     }
+    sqlx::query("INSERT INTO save_grants(owner,app,group_id,binding,scope,format,enabled) VALUES(?,?,?,?,?,?,?) ON CONFLICT(owner,app,group_id,binding) DO UPDATE SET scope=excluded.scope,format=excluded.format,enabled=excluded.enabled")
+        .bind(&c.user).bind(app).bind(group).bind(binding).bind(p.scope_digest).bind(p.binding.format_id).bind(g.enabled).execute(&mut *c.tx).await?;
     c.tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -615,12 +734,26 @@ fn meta(r: &sqlx::sqlite::SqliteRow) -> Result<Value> {
         json!({"id":r.get::<&str,_>("id"),"parent":r.get::<Option<&str>,_>("parent"),"createdAt":r.get::<i64,_>("created"),"deviceId":r.get::<Option<&str>,_>("device"),"conflict":r.get::<bool,_>("conflict"),"restoredFrom":r.get::<Option<&str>,_>("restored_from"),"snapshot":r.get::<&str,_>("snapshot"),"appRevision":p.app_revision,"releaseRevision":p.release_revision,"scopeDigest":p.scope_digest}),
     )
 }
+async fn require_sync_policy(c: &mut Context<'_>, app: &str) -> Result<()> {
+    let (available, opted_out) = policy(c, app).await?;
+    if !available || opted_out {
+        return Err(ApiError::problem(
+            StatusCode::CONFLICT,
+            "sync_disabled",
+            "Cloud synchronization is disabled",
+        ));
+    }
+    Ok(())
+}
 async fn head(
     State(s): State<AuthState>,
     Path(scope): Path<Scope>,
     h: HeaderMap,
 ) -> Result<Json<Value>> {
     let mut c = context(&s, &h, &scope.0, false).await?;
+    if c.device.is_some() {
+        require_sync_policy(&mut c, &scope.0).await?;
+    }
     let row=sqlx::query("SELECT r.* FROM save_revisions r JOIN save_streams s ON s.id=r.stream AND s.head=r.id WHERE s.id=?").bind(stream(&mut c,&scope).await?).fetch_optional(&mut *c.tx).await?;
     Ok(Json(json!({"head":row.as_ref().map(meta).transpose()?})))
 }
@@ -630,6 +763,9 @@ async fn history(
     h: HeaderMap,
 ) -> Result<Json<Value>> {
     let mut c = context(&s, &h, &scope.0, false).await?;
+    if c.device.is_some() {
+        require_sync_policy(&mut c, &scope.0).await?;
+    }
     let rows = sqlx::query("SELECT * FROM save_revisions WHERE stream=? ORDER BY rowid DESC")
         .bind(stream(&mut c, &scope).await?)
         .fetch_all(&mut *c.tx)
@@ -656,6 +792,9 @@ async fn detail(
     h: HeaderMap,
 ) -> Result<Json<Value>> {
     let mut c = context(&s, &h, &a, false).await?;
+    if c.device.is_some() {
+        require_sync_policy(&mut c, &a).await?;
+    }
     let row = revision(&mut c, &(a, g, f), &id).await?;
     let mut v = meta(&row)?;
     v["inventory"] = decode(row.get("inventory"))?;
@@ -668,6 +807,9 @@ async fn content(
     h: HeaderMap,
 ) -> Result<Response> {
     let mut c = context(&s, &h, &a, false).await?;
+    if c.device.is_some() {
+        require_sync_policy(&mut c, &a).await?;
+    }
     let row = revision(&mut c, &(a, g, f), &id).await?;
     let inv: Vec<Entry> = decode(row.get("inventory"))?;
     let e = inv.get(index).ok_or_else(missing)?;
@@ -704,6 +846,7 @@ async fn decide(
     Json(q): Json<Decision>,
 ) -> Result<Json<Value>> {
     let mut c = context(&s, &h, &scope.0, true).await?;
+    require_sync_policy(&mut c, &scope.0).await?;
     let stream = stream(&mut c, &scope).await?.ok_or_else(missing)?;
     let fingerprint = digest(encode(&q)?.as_bytes());
     let key = key(&h)?;
@@ -789,13 +932,6 @@ async fn erase(
         .bind(id)
         .execute(&mut *c.tx)
         .await?;
-    sqlx::query("DELETE FROM save_grants WHERE owner=? AND app=? AND group_id=? AND format=?")
-        .bind(&c.user)
-        .bind(&scope.0)
-        .bind(&scope.1)
-        .bind(&scope.2)
-        .execute(&mut *c.tx)
-        .await?;
     gc(&mut c.tx).await?;
     c.tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
@@ -837,6 +973,15 @@ pub fn router(s: AuthState) -> Router {
         .route("/uploads/{id}/commit", post(commit))
         .route("/uploads/{id}/entries/{index}", put(receive));
     Router::new()
+        .route(
+            "/admin/user-data/policy",
+            get(admin_policy).put(admin_policy),
+        )
+        .route(
+            "/admin/user-data/apps/{app}/policy",
+            get(admin_policy).put(admin_policy),
+        )
+        .route("/me/user-data/apps/{app}/policy", put(personal_policy))
         .route("/me/user-data", get(overview))
         .route("/me/user-data/apps/{app}/declaration", get(discover))
         .route(

@@ -207,4 +207,4 @@ administrator. Host administrators can read the underlying files and database.
 Future save deletion needs an explicit lifecycle decision before introducing
 storage for saves.
 
-Personal Cloud Saves use owner-scoped SQLite content and optimistic immutable revisions. See [UserDataManifestV1](user-data.md).
+Personal Cloud Saves use owner-scoped SQLite content and optimistic immutable revisions. The Server resolves effective policy for verified bindings. Client Core verifies local ownership before applying that policy to device files. See [UserDataManifestV1](user-data.md).
