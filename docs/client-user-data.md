@@ -42,3 +42,13 @@ Before launch resolve the actual Release and execution environment, compare loca
 After exit wait for settled files, take a consistent snapshot and recheck it before commit. An interrupted launch or partial enumeration cannot imply deletion. Offline play remains available. Keep pending snapshots and conflicts durable across shutdown and authentication loss. A restore of a cloud revision changes the server head. Apply it locally only through the same safe path. Cross-platform and cross-architecture synchronization requires explicit compatible format IDs and verified game behavior.
 
 For the native UT99 ladder and UT2004 career selectors, exact versions and physical acceptance limits, see [OldUnreal evidence gates](user-data.md#oldunreal-evidence-gates). Both use observed gameHome data and the ordinary ownership and scope-digest checks.
+
+### Platform resolution for historical releases
+
+A Release with no buildPlatform is valid in the installation contract. GOG
+imports may retain that unscoped identity (the import payload may support more
+than one target); Store imports instead identify a build target when creating
+their targeted Release. Cloud resolution uses the same declared target
+compatibility check as installation, but requires a unique target because its
+request does not include the installed build platform. There is no implicit
+historical metadata migration or target inference from an executable or host.

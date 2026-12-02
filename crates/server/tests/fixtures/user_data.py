@@ -118,16 +118,33 @@ def run(root):
             doc=f"/releases/{testrel}/declarations"
             if platforms is not None:
                 req("PUT",doc,admin,{"data":{"appDepot":{"platforms":platforms}}},200,{"If-Match":req("GET",doc,admin)[1]["etag"]})
+            db.execute("update releases set state='Published' where id=?",(testrel,))
+            db.commit()
             route=f"/me/user-data/apps/{app}/declaration?releaseId={testrel}"
             def discover(host,runtime):
-                return req("GET",route+f"&hostPlatform={host}&runtime={runtime}",admin)[0]["groups"]
+                return req("GET",route+f"&hostPlatform={host}&runtime={runtime}",a)[0]["groups"]
             result=discover("linux%2Fx86_64","proton")
             assert bool(result)==expected
             if expected:
                 assert result[0]["groupId"]=="progress" and result[0]["binding"]["id"]=="proton-linux64"
+                assert result[0]["binding"]["status"]=="approved"
                 assert discover("windows%2Fx86_64","native")[0]["policyState"]=="unsupported"
                 assert not discover("linux%2Fx86_64","native")
                 assert not discover("linux%2Faarch64","proton")
+        # Saved Games is a portable Windows root, including native Windows
+        # and Proton, without granting a broader profile-directory scope.
+        doom={**windows,"bindings":[{**b,"releaseVersion":"2715","formatId":"doom-2715",
+            "sources":[{"id":"saves","root":"winSavedGames","path":"Nightdive Studios/DOOM/saves",
+                        "type":"directory","depth":0,"include":["*.sav"],"exclude":[]}]} for b in windows["bindings"]]}
+        write_manifest({"version":1,"groups":[doom]})
+        doomrel=req("POST",f"/apps/{app}/releases",admin,{"buildPlatform":"windows/x86_64","version":"2715"},201,{"Idempotency-Key":unique()})[0]["id"]
+        db.execute("update releases set state='Published' where id=?",(doomrel,))
+        db.commit()
+        for host,runtime in [("linux%2Fx86_64","proton"),("windows%2Fx86_64","native")]:
+            result=req("GET",f"/me/user-data/apps/{app}/declaration?releaseId={doomrel}&hostPlatform={host}&runtime={runtime}",a)[0]["groups"]
+            assert len(result)==1 and result[0]["binding"]["sources"][0]["root"]=="winSavedGames"
+        invalid={**doom,"bindings":[{**doom["bindings"][0],"mode":"managed"}]}
+        write_manifest({"version":1,"groups":[invalid]},422)
         gold=json.loads((Path(__file__).resolve().parents[4]/"store/v3/recipes/org.oldunreal.unreal-gold.json").read_text())["userData"]
         write_manifest(gold)
         assert req("GET",f"/me/user-data/apps/{app}/declaration?releaseId={rel}&hostPlatform=linux%2Fx86_64&runtime=native",a)[0]["groups"]==[]
@@ -275,7 +292,7 @@ def run(root):
         prepare(a,b"x",None,status=409)
         assert req("GET",discovery,a)[0]["groups"][0]["enabled"] is False
         if os.environ.get("CLOUD_BROWSER"):
-            subprocess.run(["node",str(assets.parent/"tests/cloud-browser.mjs"),origin,app],env={**os.environ,"CLOUD_FIXTURE_PASSWORD":password},check=True)
+            subprocess.run(["node",str(assets.parent/"tests/cloud-browser.mjs"),origin,app,rel],env={**os.environ,"CLOUD_FIXTURE_PASSWORD":password},check=True)
         req("PUT",base+"/policy",bob,{"enabled":False},204)
         # A Portal download includes a usable SQLite library, but no private rows or free-page remnants.
         op=req("POST","/backups",admin,status=202,extra={"Idempotency-Key":unique()})[0]

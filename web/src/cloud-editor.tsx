@@ -22,7 +22,7 @@ function SourceForm({source:s,update}:{source:Source;update:(s:Source)=>void}){
   }
   return <fieldset className="form-stack"><legend>Selection</legend>
     <label>Source identifier<input value={s.id} onChange={e=>change({id:e.target.value})}/></label>
-    <label>Portable root<select value={s.root} onChange={e=>change({root:e.target.value})}>{options(['install','managedAppData','gameHome','xdgConfig','xdgData','winDocuments','winLocalAppData','winRoamingAppData','macApplicationSupport'])}</select></label>
+    <label>Portable root<select value={s.root} onChange={e=>change({root:e.target.value})}>{options(['install','managedAppData','gameHome','xdgConfig','xdgData','winDocuments','winSavedGames','winLocalAppData','winRoamingAppData','macApplicationSupport'])}</select></label>
     <label>Relative path<input value={s.path} onChange={e=>change({path:e.target.value})}/></label>
     <label>Selection type<select value={s.type} onChange={e=>selection(e.target.value)}>{options(['file','directory','files','iniProperties/1'])}</select></label>
     {s.type==='directory'&&<><label>Subdirectory depth<input type="number" min="0" max="8" value={s.depth} onChange={e=>change({depth:Number(e.target.value)})}/></label>

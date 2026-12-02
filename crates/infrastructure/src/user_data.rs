@@ -328,7 +328,7 @@ impl Binding {
                                 )
                             )
                     }
-                    "winDocuments" | "winLocalAppData" | "winRoamingAppData" => {
+                    "winDocuments" | "winLocalAppData" | "winRoamingAppData" | "winSavedGames" => {
                         os(&self.platform) && s.path.contains('/')
                     }
                     "xdgData" | "xdgConfig" => {
