@@ -13,6 +13,31 @@ use serde_json::{json, Value};
 use sqlx::{Row, Sqlite, SqlitePool, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Shared compatibility check for a specific declared Release target.
+pub fn platform_allowed(build: Option<&str>, data: &Value, platform: &str) -> bool {
+    recipe::platform(platform)
+        && build.is_none_or(|p| p == platform)
+        && data.pointer("/appDepot/platforms").is_none_or(|value| {
+            platform_list(value).is_some_and(|list| list.is_empty() || list.contains(&platform))
+        })
+}
+
+/// Cloud requests do not identify the installed build. Resolve only an
+/// unambiguous target; never infer it from host, runtime or binding order.
+pub fn unique_release_platform<'a>(build: Option<&'a str>, data: &'a Value) -> Option<&'a str> {
+    let platform = match build {
+        Some(platform) => platform,
+        None => {
+            let list = platform_list(data.pointer("/appDepot/platforms")?)?;
+            let [platform] = list.as_slice() else {
+                return None;
+            };
+            *platform
+        }
+    };
+    platform_allowed(build, data, platform).then_some(platform)
+}
+
 pub fn parse(value: &Value) -> Result<Manifest, Error> {
     let version = value
         .get("version")
@@ -260,13 +285,7 @@ pub async fn resolve(
     let manifest = parse(&value)?;
     validate_references(&mut tx, release, &manifest).await?;
     let platform = &input.platform;
-    if build_platform.as_ref().is_some_and(|p| p != platform)
-        || !recipe::platform(platform)
-        || data.pointer("/appDepot/platforms").is_some_and(|value| {
-            platform_list(value)
-                .is_none_or(|list| !list.is_empty() && !list.contains(&platform.as_str()))
-        })
-    {
+    if !platform_allowed(build_platform.as_deref(), &data, platform) {
         return Err(Error::Platform.into());
     }
     let selections = manifest.selections(&input.selections)?;

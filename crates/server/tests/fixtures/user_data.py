@@ -97,6 +97,37 @@ def run(root):
             e={"releaseId":rel,"hostPlatform":binding["hostPlatform"],"runtime":binding["runtime"]}
             resolved=req("GET",route+f"/declaration?releaseId={rel}&hostPlatform=linux%2Fx86_64&runtime=native",a)[0]["groups"][0]
             req("PUT",route+f"/groups/{grp['id']}/preferences/{binding['id']}",a,{"env":e,"scopeDigest":resolved["scopeDigest"],"enabled":True},409)
+        # Legacy/unscoped Windows release: installation and cloud use the
+        # same authoritative Release declaration, not a guessed host target.
+        windows={**group,"bindings":[{**group["bindings"][0],"id":"proton-linux64",
+            "platform":"windows/x86_64","hostPlatform":"linux/x86_64","runtime":"proton",
+            "releaseVersion":"v1.0 GOG","formatId":"overlord2-gog-v1",
+            "sources":[{"id":"saves","root":"winDocuments","path":"My Games/Overlord II/Save - Overlord II","type":"directory","depth":0,"include":["slot{digits}.osg","SaveInfo.osi"],"exclude":[]},
+                       {"id":"profile","root":"winDocuments","path":"My Games/Overlord II/Profiles","type":"directory","depth":0,"include":["UserData{digits}.dat"],"exclude":[]}]}]}
+        windows["bindings"].append({**windows["bindings"][0],"id":"native-windows64","hostPlatform":"windows/x86_64","runtime":"native","status":"candidate"})
+        write_manifest({"version":1,"groups":[windows]})
+        for metadata, platforms, expected in [
+            ("windows/x86_64",None,True),("linux/x86_64",None,False),
+            (None,["windows/x86_64"],True),(None,None,False),
+            (None,["windows/x86_64","linux/x86_64"],False),
+            ("windows/x86_64",["linux/x86_64"],False),
+        ]:
+            payload={"version":"v1.0 GOG"}
+            if metadata: payload["buildPlatform"]=metadata
+            testrel=req("POST",f"/apps/{app}/releases",admin,payload,201,{"Idempotency-Key":unique()})[0]["id"]
+            doc=f"/releases/{testrel}/declarations"
+            if platforms is not None:
+                req("PUT",doc,admin,{"data":{"appDepot":{"platforms":platforms}}},200,{"If-Match":req("GET",doc,admin)[1]["etag"]})
+            route=f"/me/user-data/apps/{app}/declaration?releaseId={testrel}"
+            def discover(host,runtime):
+                return req("GET",route+f"&hostPlatform={host}&runtime={runtime}",admin)[0]["groups"]
+            result=discover("linux%2Fx86_64","proton")
+            assert bool(result)==expected
+            if expected:
+                assert result[0]["groupId"]=="progress" and result[0]["binding"]["id"]=="proton-linux64"
+                assert discover("windows%2Fx86_64","native")[0]["policyState"]=="unsupported"
+                assert not discover("linux%2Fx86_64","native")
+                assert not discover("linux%2Faarch64","proton")
         gold=json.loads((Path(__file__).resolve().parents[4]/"store/v3/recipes/org.oldunreal.unreal-gold.json").read_text())["userData"]
         write_manifest(gold)
         assert req("GET",f"/me/user-data/apps/{app}/declaration?releaseId={rel}&hostPlatform=linux%2Fx86_64&runtime=native",a)[0]["groups"]==[]

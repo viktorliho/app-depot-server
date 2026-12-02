@@ -151,12 +151,18 @@ struct Plan {
 }
 async fn plans(c: &mut Context<'_>, app: &str, e: &Environment) -> Result<Vec<Plan>> {
     let r=sqlx::query("SELECT r.version,r.build_platform,ad.revision_id apprev,ard.data_json appdoc,rd.revision_id relrev,rrd.data_json reldoc FROM releases r JOIN apps a ON a.id=r.app_id JOIN users u ON u.id=? JOIN declaration_documents ad ON ad.scope='App' AND ad.resource_id=a.id JOIN declaration_revisions ard ON ard.id=ad.revision_id JOIN declaration_documents rd ON rd.scope='Release' AND rd.resource_id=r.id JOIN declaration_revisions rrd ON rrd.id=rd.revision_id WHERE r.app_id=? AND r.id=? AND (r.state='Published' OR a.owner_id=u.id OR u.server_admin)").bind(&c.user).bind(app).bind(&e.release_id).fetch_optional(&mut *c.tx).await?.ok_or_else(missing)?;
-    let manifest = user_data::effective(&decode(r.get("appdoc"))?, &decode(r.get("reldoc"))?)?;
+    let release_doc = decode(r.get("reldoc"))?;
+    let manifest = user_data::effective(&decode(r.get("appdoc"))?, &release_doc)?;
+    let build_platform = r.get::<Option<String>, _>("build_platform");
+    let platform = app_depot_infrastructure::installation::unique_release_platform(
+        build_platform.as_deref(),
+        &release_doc,
+    );
     let (admin_enabled, app_opted_out) = policy(c, app).await?;
     let mut out = Vec::new();
     for g in manifest.groups {
         for b in g.bindings {
-            if Some(b.platform.as_str()) != r.get::<Option<&str>, _>("build_platform")
+            if Some(b.platform.as_str()) != platform
                 || b.release_version
                     .as_deref()
                     .is_some_and(|v| Some(v) != r.get::<Option<&str>, _>("version"))
