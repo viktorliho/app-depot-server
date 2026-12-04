@@ -311,6 +311,42 @@ def run(root):
                     for (table,) in copy.execute("select name from sqlite_master where type='table' and name like 'save_%'"):
                         assert copy.execute("select count(*) from "+table).fetchone()==(0,)
         assert db.execute("pragma integrity_check").fetchone()==("ok",)
+        # Use fresh device sessions, a fresh App and one unscoped Windows release.
+        # These are genuine Server transfers with simulated client environments.
+        portable_app=req("POST","/apps",admin,{"name":"Portable progress"},201,{"Idempotency-Key":unique()})[0]["id"]
+        portable_release=req("POST",f"/apps/{portable_app}/releases",admin,{"version":"v1.0 GOG"},201,{"Idempotency-Key":unique()})[0]["id"]
+        portable_group={**windows,"bindings":[{**binding,"status":"approved"} for binding in windows["bindings"]]}
+        portable_group["bindings"].append({**portable_group["bindings"][0],"id":"wine-linux64","runtime":"wine"})
+        for doc,value in [(f"/apps/{portable_app}/declarations",{"userData":{"version":1,"groups":[portable_group]}}),
+                          (f"/releases/{portable_release}/declarations",{"platforms":["windows/x86_64"]})]:
+            req("PUT",doc,admin,{"data":{"appDepot":value}},200,{"If-Match":req("GET",doc,admin)[1]["etag"]})
+        db.execute("update apps set state='Published',visibility='Public' where id=?",(portable_app,))
+        db.execute("update releases set state='Published' where id=?",(portable_release,))
+        db.commit()
+        route=f"/me/user-data/apps/{portable_app}"
+        devices=[]
+        for runtime in ("native","proton","wine","proton"):
+            auth=device("alice")
+            host="windows/x86_64" if runtime=="native" else "linux/x86_64"
+            portable_env={"hostPlatform":host,"runtime":runtime,"releaseId":portable_release}
+            plan,=req("GET",route+f"/declaration?releaseId={portable_release}&hostPlatform={host}&runtime={runtime}",auth)[0]["groups"]
+            assert plan["policyState"]=="enabledByDefault"
+            assert plan["binding"]["formatId"]=="overlord2-gog-v1" and plan["groupId"]=="progress"
+            devices.append((auth,portable_env,plan["scopeDigest"]))
+        stream=route+"/groups/progress/formats/overlord2-gog-v1"
+        parent=None
+        for source,(auth,portable_env,scope) in enumerate(devices):
+            for destination,(reader,_,_) in enumerate(devices):
+                if source==destination:continue
+                content=f"synthetic checkpoint {source}/{destination}".encode()
+                entry={"source":"saves","key":"slot1.osg","size":len(content),"sha256":hashlib.sha256(content).hexdigest()}
+                request={"env":portable_env,"scopeDigest":scope,"baseRevision":parent,"inventory":[entry],"deleted":[]}
+                up=req("POST",stream+"/uploads",auth,request,extra={"Idempotency-Key":unique()})[0]["uploadId"]
+                req("PUT",stream+"/uploads/"+up+"/entries/0",auth,content,204)
+                parent=req("POST",stream+"/uploads/"+up+"/commit",auth,status=201)[0]["revisionId"]
+                assert req("GET",stream+"/head",reader)[0]["head"]["id"]==parent
+                assert req("GET",stream+f"/revisions/{parent}/entries/0/content",reader,raw=True)[0]==content
+        assert req("GET",stream+"/head",bob)[0]["head"] is None
         db.close()
     # Host-only full copy while stopped; run the independent copy on loopback.
     backup_manifest=next((data/"backups").rglob("manifest.json"))
