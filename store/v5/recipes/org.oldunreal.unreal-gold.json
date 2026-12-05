@@ -5,7 +5,7 @@
   "availability": "available",
   "rights": "OldUnreal supplies an official installer for the Unreal Gold disc image and its 227 patch. Permission for another server to redistribute the prepared retail assets has not been established.",
   "schema": "StoreRecipeV2",
-  "revision": 5,
+  "revision": 6,
   "summary": "Explore Na Pali in the original Unreal and its Return to Na Pali expansion.",
   "publisher": "OldUnreal",
   "steamId": 13250,
@@ -810,6 +810,10 @@
             ],
             "locations": {
               "linux": {
+                "root": "install",
+                "path": "Save"
+              },
+              "windows": {
                 "root": "install",
                 "path": "Save"
               }

@@ -3,16 +3,16 @@
   "recipes": [
     {
       "id": "org.oldunreal.unreal-gold",
-      "sha256": "142b1bfa126caaadb31ba279505c17f9d14e5650125882308ce5bb55050d9453"
+      "sha256": "40e0fe0e093c4eed44e631bae9a5afdf3cca781141c01e98596bc13a14b39501"
     },
     {
       "id": "org.oldunreal.unreal-tournament-2004-ece",
-      "sha256": "2e15082458ebf324aab18af4a277d77c3e09bc819c01cd0711a6209c1094065f"
+      "sha256": "c255ba98637fdbfe053bc2000902979fb24c03098220729331216fc468e51aad"
     },
     {
       "id": "org.oldunreal.unreal-tournament-goty",
-      "sha256": "f0bcd95b5180bbfc90207f31d1a36568c2dc900acf67d925e6f1e24f8c579b87"
+      "sha256": "f5498a91d76838ba350f2e7be90813f563aa472ee7c20e906dd466975897a1c5"
     }
   ],
-  "generation": 6
+  "generation": 7
 }

@@ -41,8 +41,9 @@ def run(root, binary):
         pause_next = False
 
         def do_GET(self):
-            if self.path == "/payload.zip":
+            if self.path in ("/payload.zip", "/windows.zip"):
                 Handler.downloads += 1
+            if self.path == "/payload.zip":
                 if Handler.downloads == 1 and os.environ.get("STORE_BROWSER"):
                     for _ in range(300):
                         if (root/"browser-resume").exists():
@@ -140,10 +141,16 @@ os.execv(os.environ["FIXTURE_REAL_CURL"],[os.environ["FIXTURE_REAL_CURL"],*sys.a
     child = start()
     browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
     headers = {"Content-Type": "application/json", "Origin": server}
-    def api(method, path, body=None):
-        request = urllib.request.Request(server + "/api/v1" + path, method=method, headers=headers,
-                                         data=None if body is None else json.dumps(body).encode())
-        with browser.open(request, timeout=10) as response:
+    def api(method, path, body=None, device_token=None):
+        auth = headers if device_token is None else {
+            "Authorization": "Bearer " + device_token,
+            "Content-Type": "application/octet-stream" if isinstance(body, bytes) else "application/json",
+            "Idempotency-Key": secrets.token_hex(16),
+        }
+        data = body if body is None or isinstance(body, bytes) else json.dumps(body).encode()
+        request = urllib.request.Request(server + "/api/v1" + path, method=method, headers=auth, data=data)
+        open_request = browser.open if device_token is None else urllib.request.urlopen
+        with open_request(request, timeout=10) as response:
             data = response.read()
         return json.loads(data) if data else None
 
@@ -194,7 +201,7 @@ os.execv(os.environ["FIXTURE_REAL_CURL"],[os.environ["FIXTURE_REAL_CURL"],*sys.a
                 request = urllib.request.Request(server + "/api/v1" + path, headers=headers)
                 with browser.open(request) as response:
                     return response.headers["ETag"]
-            saved = adoption(repo, upstream, instance, origin, api, headers, etag)
+            saved = adoption(repo, upstream, instance, origin, api, headers, etag, password)
             child.terminate()
             child.wait(timeout=30)
             child = start()
@@ -372,6 +379,7 @@ os.execv(os.environ["FIXTURE_REAL_CURL"],[os.environ["FIXTURE_REAL_CURL"],*sys.a
         assert all(b["release"]==before[b["platform"]] for b in builds if b["platform"]!=win["platform"])
         recipe["revision"]=5
         recipe["userData"]=json.loads((repo/"store/v5/recipes/org.oldunreal.unreal-gold.json").read_text())["userData"]
+        windows_location = recipe["userData"]["groups"][0]["sources"][0]["locations"].pop("windows")
         app=first["app"]
         url=f"/apps/{app}/declarations"
         prior=api("GET",url)["revisionId"]
@@ -409,11 +417,35 @@ os.execv(os.environ["FIXTURE_REAL_CURL"],[os.environ["FIXTURE_REAL_CURL"],*sys.a
         with browser.open(request) as response: assert response.status==200
         api("POST","/admin/store/refresh")
         assert api("GET",url)["data"]==custom
+        recipe["userData"]["groups"][0]["sources"][0]["locations"]["windows"] = windows_location
         recipe["revision"]=8
         recipe["userData"]["groups"][0]["sources"][0]["depth"]=0
         index(11,["demo","another","fresh"])
         api("POST","/admin/store/refresh")
         assert api("GET",url)["data"]==custom
+        # Wait for the separate fresh acquisition before measuring the review action.
+        for _ in range(200):
+            builds = api("GET", "/admin/store/observations")
+            if all(b["status"] == "Current" for b in builds):
+                break
+            time.sleep(.1)
+        assert all(b["status"] == "Current" for b in builds), builds
+        downloads = Handler.downloads
+        def artifact_state():
+            with sqlite3.connect(instance / "db/catalog.sqlite") as db:
+                return [db.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()
+                        for table in ("artifacts", "associations", "cas_objects")]
+        artifacts = artifact_state()
+        if os.environ.get("STORE_BROWSER"):
+            subprocess.run(["node", repo / "web/tests/store-user-data.mjs", server, app], check=True,
+                           env=dict(os.environ, STORE_FIXTURE_PASSWORD=password))
+        else:
+            api("POST", "/admin/store/demo/user-data", {
+                "recipeRevision": 8, "appRevision": api("GET", url)["revisionId"],
+            })
+        assert api("GET", url)["data"]["appDepot"]["userData"] == recipe["userData"]
+        assert api("GET", "/admin/store/observations") == builds
+        assert artifact_state() == artifacts and Handler.downloads == downloads
         print("Catalog refresh, standard app, launch resolution, update, deduplication and restart recovery passed")
     finally:
         child.terminate()

@@ -5,7 +5,7 @@
   "availability": "available",
   "rights": "OldUnreal provides a full-game installer. Its UT99 license refers use and distribution to the Epic Games Terms of Service, which grant a personal, non-transferable license. Permission for a third-party server to distribute the prepared game has not been established. https://github.com/OldUnreal/UnrealTournamentPatches/blob/master/LICENSE.md",
   "schema": "StoreRecipeV2",
-  "revision": 5,
+  "revision": 6,
   "summary": "Arena combat with Deathmatch, Domination, Assault and Capture the Flag.",
   "publisher": "OldUnreal",
   "steamId": 13240,
@@ -852,6 +852,10 @@
               "linux": {
                 "root": "gameHome",
                 "path": ".utpg/System/User.ini"
+              },
+              "windows": {
+                "root": "install",
+                "path": "System/User.ini"
               }
             }
           }

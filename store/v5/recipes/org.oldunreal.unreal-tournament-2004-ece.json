@@ -5,7 +5,7 @@
   "availability": "available",
   "rights": "OldUnreal provides the ECE full-game installer and maintains patches under an agreement with Epic. The patch license file enumerates third-party components. Permission to distribute the prepared full game from another server has not been established. https://github.com/OldUnreal/UT2004Patches/blob/main/LICENSE.md",
   "schema": "StoreRecipeV2",
-  "revision": 5,
+  "revision": 6,
   "summary": "Vehicle and arena combat featuring Onslaught and Assault.",
   "publisher": "OldUnreal",
   "steamId": 13230,
@@ -1118,6 +1118,10 @@
               "linux": {
                 "root": "gameHome",
                 "path": ".ut2004/Saves"
+              },
+              "windows": {
+                "root": "install",
+                "path": "Saves"
               }
             }
           }
