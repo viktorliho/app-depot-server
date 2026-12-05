@@ -18,20 +18,7 @@ use std::{
 use tokio::sync::Semaphore;
 
 const OFFICIAL: &str =
-    "https://raw.githubusercontent.com/viktorliho/app-depot-server/main/store/v2";
-const GENERATION_4: &str =
-    "https://raw.githubusercontent.com/viktorliho/app-depot-server/main/store/v3";
-
-const OFFICIAL_PUBLICATION: &str =
-    "https://raw.githubusercontent.com/viktorliho/app-depot-server/main/store/v4";
-
-fn publication(source: &str) -> &str {
-    if source == OFFICIAL {
-        OFFICIAL_PUBLICATION
-    } else {
-        source
-    }
-}
+    "https://raw.githubusercontent.com/viktorliho/app-depot-server/main/store/v5";
 const LIMIT: usize = 256 * 1024;
 
 #[derive(Deserialize)]
@@ -305,7 +292,7 @@ async fn list(State(state): State<Store>, headers: HeaderMap) -> Result<Json<Val
     let (generation, recipes, refreshed_at) = cached.unwrap_or((0, "[]".into(), None));
     let recipes: Value = serde_json::from_str(&recipes).map_err(|_| ApiError::server())?;
     Ok(Json(
-        json!({"generation":generation,"recipes":recipes,"source":publication(&state.base),"refreshedAt":refreshed_at}),
+        json!({"generation":generation,"recipes":recipes,"source":&state.base,"refreshedAt":refreshed_at}),
     ))
 }
 
@@ -324,7 +311,7 @@ async fn refresh(State(state): State<Store>, headers: HeaderMap) -> Result<Json<
     let base = state.base.clone();
     let (generation, hash, recipes) = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        snapshot(publication(&base), fetch)
+        snapshot(&base, fetch)
     })
     .await
     .map_err(|_| ApiError::server())??;
@@ -458,7 +445,7 @@ async fn add(
             .await
             .map_err(CatalogError::Sql)?;
         if let Some(template) = &product.user_data {
-            let provenance = json!({"source":publication(&s.base),"recipeId":id,"revision":product.revision,"digest":digest(template.to_string().as_bytes())});
+            let provenance = json!({"source":&s.base,"recipeId":id,"revision":product.revision,"digest":digest(template.to_string().as_bytes())});
             let doc = json!({"appDepot":{"userData":template,"userDataSource":provenance}});
             app_depot_infrastructure::declarations::append(&mut tx, "App", &app.id, &doc).await?;
         }
@@ -513,7 +500,7 @@ async fn knowledge(
     };
     let r: Value = serde_json::from_str(row.get("value")).map_err(|_| invalid())?;
     Ok(Json(if r.get("userData").is_some() {
-        json!({"recipeId":row.get::<String,_>("id"),"recipeRevision":r["revision"],"source":publication(&s.base),"userData":r["userData"]})
+        json!({"recipeId":row.get::<String,_>("id"),"recipeRevision":r["revision"],"source":&s.base,"userData":r["userData"]})
     } else {
         Value::Null
     }))
@@ -521,23 +508,15 @@ async fn knowledge(
 // A refresh may change wording, but widening the set of default scopes
 // requires an operator review. Compare with the actual managed document.
 fn compatible_template(previous: &Value, next: &Value) -> bool {
-    use app_depot_infrastructure::user_data::{within_scope, Manifest};
-    let (Ok(old), Ok(new)) = (Manifest::parse(previous), Manifest::parse(next)) else {
-        return false;
-    };
-    // Removing entire groups or bindings may strand Release refinements.
-    old.groups.len() == new.groups.len()
-        && new.groups.iter().all(|g| {
-            old.groups.iter().any(|p| {
-                p.id == g.id
-                    && p.category == g.category
-                    && (!g.recommended || p.recommended)
-                    && g.bindings.len() == p.bindings.len()
-                    && g.bindings
-                        .iter()
-                        .all(|b| p.bindings.iter().any(|o| within_scope(b, o)))
-            })
-        })
+    // Updated Store metadata must never broaden the owner's filesystem authorization.
+    fn scopes(doc: &Value) -> Option<Vec<(&str, &Value, &Value)>> {
+        doc["groups"]
+            .as_array()?
+            .iter()
+            .map(|g| Some((g["id"].as_str()?, g.get("category")?, g.get("sources")?)))
+            .collect()
+    }
+    scopes(previous).is_some_and(|old| Some(old) == scopes(next))
 }
 async fn refresh_templates(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
@@ -573,12 +552,7 @@ async fn refresh_user_data(
     let id = recipe["id"].as_str().ok_or_else(invalid)?;
     let template = &recipe["userData"];
     let manifest = app_depot_infrastructure::user_data::Manifest::parse(template)?;
-    if !manifest
-        .groups
-        .iter()
-        .flat_map(|g| &g.bindings)
-        .any(|b| b.status == "approved")
-    {
+    if manifest.groups.is_empty() {
         return Ok(());
     }
     let managed = sqlx::query(
@@ -596,20 +570,13 @@ async fn refresh_user_data(
     if !doc.is_object() || doc.get("appDepot").is_some_and(|d| !d.is_object()) {
         return Ok(());
     }
-    let provenance = json!({"source":publication(source),"recipeId":id,"revision":recipe["revision"],"digest":digest(template.to_string().as_bytes())});
+    let provenance = json!({"source":source,"recipeId":id,"revision":recipe["revision"],"digest":digest(template.to_string().as_bytes())});
     if let Some(current) = doc.pointer("/appDepot/userData") {
         let prior = &doc["appDepot"]["userDataSource"];
-        let previous_official = source == OFFICIAL && prior["source"] == GENERATION_4;
-        if current == template
-            && (prior == &provenance
-                || (previous_official
-                    && prior["recipeId"] == id
-                    && prior["revision"] == recipe["revision"]
-                    && prior["digest"] == provenance["digest"]))
-        {
+        if current == template && prior == &provenance {
             return Ok(());
         }
-        if (!previous_official && prior["source"] != publication(source))
+        if prior["source"] != source
             || prior["recipeId"] != id
             || prior["digest"] != digest(current.to_string().as_bytes())
             || !compatible_template(current, template)
@@ -653,7 +620,7 @@ async fn adopt_knowledge(
         return Err(CatalogError::StaleEtag.into());
     }
     let mut doc: Value = serde_json::from_str(row.get("data_json")).map_err(|_| invalid())?;
-    let provenance = json!({"source":publication(&s.base),"recipeId":id,"revision":input.recipe_revision,"digest":digest(template.to_string().as_bytes())});
+    let provenance = json!({"source":&s.base,"recipeId":id,"revision":input.recipe_revision,"digest":digest(template.to_string().as_bytes())});
     let prior = row.get::<String, _>("revision_id");
     if doc.pointer("/appDepot/userData") == Some(template)
         && doc.pointer("/appDepot/userDataSource") == Some(&provenance)
@@ -1387,7 +1354,6 @@ pub fn router(
         refresh: Arc::new(Semaphore::new(1)),
         base: std::env::var("APP_DEPOT_STORE_SOURCE")
             .ok()
-            .filter(|v| v != OFFICIAL_PUBLICATION && v != GENERATION_4)
             .unwrap_or_else(|| OFFICIAL.into()),
     };
     let router = Router::new()

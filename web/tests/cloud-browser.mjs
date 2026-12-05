@@ -20,7 +20,7 @@ try {
       await personal.click()
       await page.getByText('Disabled by you',{exact:true}).first().waitFor()
       await personal.click()
-      await page.getByText('Scope review required',{exact:true}).waitFor()
+      await page.getByText('Enabled by default',{exact:true}).first().waitFor()
       await page.getByRole('button',{name:'Files',exact:true}).first().click()
       await page.getByRole('button',{name:'Delete cloud history'}).first().waitFor()
     } else {
@@ -37,20 +37,14 @@ try {
       await page.getByText('Game progress · progress',{exact:true}).click()
       const group=page.locator('details').filter({has:page.getByText('Game progress · progress',{exact:true})}).last()
       await group.getByLabel('Group identifier').fill('doom-progress')
-      await group.getByLabel('Binding identifier').fill('proton-linux64')
-      await group.getByLabel('Compatible format').fill('doom-2715')
-      await group.getByLabel('Build platform').selectOption('windows/x86_64')
-      await group.getByLabel('Host platform').selectOption('linux/x86_64')
-      await group.getByLabel('Execution runtime').selectOption('proton')
-      await group.getByLabel('Portable root').selectOption('winSavedGames')
+      await group.getByLabel('windows save root',{exact:true}).selectOption('winSavedGames')
       await group.getByLabel('Relative path').fill('Nightdive Studios/DOOM/saves')
-      await group.getByLabel('Exact release version (optional)').fill('2715')
       const saved=page.waitForResponse(r=>r.url().endsWith('/declarations')&&r.request().method()==='PUT'&&r.status()===200)
       await page.getByRole('button',{name:'Validate and save'}).click()
       await saved
       await page.reload()
       await page.getByText('Game progress · progress',{exact:true}).click()
-      assert.equal(await page.getByLabel('Portable root').last().inputValue(),'winSavedGames')
+      assert.equal(await page.getByLabel('windows save root',{exact:true}).last().inputValue(),'winSavedGames')
 
     }
     for(const width of [1280,390]) {

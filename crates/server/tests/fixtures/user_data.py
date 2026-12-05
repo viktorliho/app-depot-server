@@ -76,8 +76,8 @@ def run(root):
         for name in ["alice","bob"]:
             accounts[name]=req("POST","/users",admin,{"username":name,"password":password},201,{"Idempotency-Key":unique()})[0]["id"]
         a=device("alice");a2=device("alice");bob=device("bob")
-        group={"id":"progress","title":"Campaign","category":"progress","recommended":True,"bindings":[{"id":"native","status":"approved","platform":"linux/x86_64","hostPlatform":"linux/x86_64","runtime":"native","formatId":"profiles","mode":"observed","sources":[{"id":"slots","type":"directory","root":"install","path":"Save","depth":0,"include":["Save{digits}.usa"],"exclude":[]}]}]}
-        manifest={"version":1,"groups":[group,{**group,"id":"controls","title":"Control bindings","category":"controls","recommended":False,"bindings":[{**group["bindings"][0],"formatId":"properties","sources":[{"id":"input","type":"iniProperties/1","root":"install","path":"Config/User.ini","encoding":"utf8-bom-optional","case":"ascii-insensitive","properties":[{"section":"Input","key":"Space","allowedValues":["Jump","Use"]}]}]}]}]}
+        group={"id":"progress","title":"Campaign","category":"progress","sources":[{"id":"slots","type":"directory","locations":{"linux":{"root":"install","path":"Save"}},"depth":0,"include":["Save{digits}.usa"],"exclude":[]}]}
+        manifest={"version":2,"groups":[group,{"id":"controls","title":"Controls","category":"controls","sources":[{"id":"input","type":"iniProperties/1","locations":{"linux":{"root":"install","path":"Config/User.ini"}},"encoding":"utf8-bom-optional","case":"ascii-insensitive","properties":[{"section":"Input","key":"Space","allowedValues":["Jump","Use"]}]}]}]}
         for title in ["Secondary","Synthetic"]:
             app=req("POST","/apps",admin,{"name":title},201,{"Idempotency-Key":unique()})[0]["id"]
             rel=req("POST",f"/apps/{app}/releases",admin,{"buildPlatform":"linux/x86_64","version":"1"},201,{"Idempotency-Key":unique()})[0]["id"]
@@ -89,27 +89,12 @@ def run(root):
         decl=f"/apps/{app}/declarations"
         def write_manifest(m,status=200):
             req("PUT",decl,admin,{"data":{"appDepot":{"userData":m}}},status,{"If-Match":req("GET",decl,admin)[1]["etag"]})
-        candidates=json.loads(Path(__file__).with_name("user-data-candidates.json").read_text())
-        for sample in candidates:
-            write_manifest(sample)
-            grp=sample["groups"][0]; binding=grp["bindings"][0]
-            route=f"/me/user-data/apps/{app}"
-            e={"releaseId":rel,"hostPlatform":binding["hostPlatform"],"runtime":binding["runtime"]}
-            resolved=req("GET",route+f"/declaration?releaseId={rel}&hostPlatform=linux%2Fx86_64&runtime=native",a)[0]["groups"][0]
-            req("PUT",route+f"/groups/{grp['id']}/preferences/{binding['id']}",a,{"env":e,"scopeDigest":resolved["scopeDigest"],"enabled":True},409)
-        # Legacy/unscoped Windows release: installation and cloud use the
-        # same authoritative Release declaration, not a guessed host target.
-        windows={**group,"bindings":[{**group["bindings"][0],"id":"proton-linux64",
-            "platform":"windows/x86_64","hostPlatform":"linux/x86_64","runtime":"proton",
-            "releaseVersion":"v1.0 GOG","formatId":"overlord2-gog-v1",
-            "sources":[{"id":"saves","root":"winDocuments","path":"My Games/Overlord II/Save - Overlord II","type":"directory","depth":0,"include":["slot{digits}.osg","SaveInfo.osi"],"exclude":[]},
-                       {"id":"profile","root":"winDocuments","path":"My Games/Overlord II/Profiles","type":"directory","depth":0,"include":["UserData{digits}.dat"],"exclude":[]}]}]}
-        windows["bindings"].append({**windows["bindings"][0],"id":"native-windows64","hostPlatform":"windows/x86_64","runtime":"native","status":"candidate"})
-        write_manifest({"version":1,"groups":[windows]})
+        windows={**group,"sources":[{"id":"saves","locations":{"windows":{"root":"winDocuments","path":"Fixture/Saves"}},"type":"directory","depth":0,"include":["slot{digits}.osg"],"exclude":[]}]}
+        write_manifest({"version":2,"groups":[windows]})
         for metadata, platforms, expected in [
             ("windows/x86_64",None,True),("linux/x86_64",None,False),
-            (None,["windows/x86_64"],True),(None,None,False),
-            (None,["windows/x86_64","linux/x86_64"],False),
+            (None,["windows/x86_64"],True),(None,None,True),
+            (None,["windows/x86_64","linux/x86_64"],True),
             ("windows/x86_64",["linux/x86_64"],False),
         ]:
             payload={"version":"v1.0 GOG"}
@@ -122,58 +107,33 @@ def run(root):
             db.commit()
             route=f"/me/user-data/apps/{app}/declaration?releaseId={testrel}"
             def discover(host,runtime):
-                return req("GET",route+f"&hostPlatform={host}&runtime={runtime}",a)[0]["groups"]
+                return req("GET",route+f"&targetPlatform=windows/x86_64&hostPlatform={host}&runtime={runtime}",a)[0]["groups"]
             result=discover("linux%2Fx86_64","proton")
             assert bool(result)==expected
             if expected:
-                assert result[0]["groupId"]=="progress" and result[0]["binding"]["id"]=="proton-linux64"
-                assert result[0]["binding"]["status"]=="approved"
-                assert discover("windows%2Fx86_64","native")[0]["policyState"]=="unsupported"
-                assert not discover("linux%2Fx86_64","native")
-                assert not discover("linux%2Faarch64","proton")
-        # Saved Games is a portable Windows root, including native Windows
-        # and Proton, without granting a broader profile-directory scope.
-        doom={**windows,"bindings":[{**b,"releaseVersion":"2715","formatId":"doom-2715",
-            "sources":[{"id":"saves","root":"winSavedGames","path":"Nightdive Studios/DOOM/saves",
-                        "type":"directory","depth":0,"include":["*.sav"],"exclude":[]}]} for b in windows["bindings"]]}
-        write_manifest({"version":1,"groups":[doom]})
-        doomrel=req("POST",f"/apps/{app}/releases",admin,{"buildPlatform":"windows/x86_64","version":"2715"},201,{"Idempotency-Key":unique()})[0]["id"]
-        db.execute("update releases set state='Published' where id=?",(doomrel,))
-        db.commit()
-        for host,runtime in [("linux%2Fx86_64","proton"),("windows%2Fx86_64","native")]:
-            result=req("GET",f"/me/user-data/apps/{app}/declaration?releaseId={doomrel}&hostPlatform={host}&runtime={runtime}",a)[0]["groups"]
-            assert len(result)==1 and result[0]["binding"]["sources"][0]["root"]=="winSavedGames"
-        invalid={**doom,"bindings":[{**doom["bindings"][0],"mode":"managed"}]}
-        write_manifest({"version":1,"groups":[invalid]},422)
-        gold=json.loads((Path(__file__).resolve().parents[4]/"store/v3/recipes/org.oldunreal.unreal-gold.json").read_text())["userData"]
+                assert result[0]["groupId"]=="progress" and result[0]["binding"]["id"]=="windows"
+                assert discover("windows%2Fx86_64","native")[0]["scopeDigest"] == result[0]["scopeDigest"]
+        invalid={**windows,"sources":[{**windows["sources"][0],"locations":{"linux":{"root":"winDocuments","path":"Fixture/Saves"}}}]}
+        write_manifest({"version":2,"groups":[invalid]},422)
+        gold=json.loads((Path(__file__).resolve().parents[4]/"store/v5/recipes/org.oldunreal.unreal-gold.json").read_text())["userData"]
         write_manifest(gold)
-        assert req("GET",f"/me/user-data/apps/{app}/declaration?releaseId={rel}&hostPlatform=linux%2Fx86_64&runtime=native",a)[0]["groups"]==[]
+        assert req("GET",f"/me/user-data/apps/{app}/declaration?releaseId={rel}&targetPlatform=linux/x86_64&hostPlatform=linux%2Fx86_64&runtime=native",a)[0]["groups"]
         supported=req("POST",f"/apps/{app}/releases",admin,{"buildPlatform":"linux/x86_64","version":"v227k_15"},201,{"Idempotency-Key":unique()})[0]["id"]
-        matching=req("GET",f"/me/user-data/apps/{app}/declaration?releaseId={supported}&hostPlatform=linux%2Fx86_64&runtime=native",admin)[0]["groups"]
+        matching=req("GET",f"/me/user-data/apps/{app}/declaration?releaseId={supported}&targetPlatform=linux/x86_64&hostPlatform=linux%2Fx86_64&runtime=native",admin)[0]["groups"]
         assert len(matching)==1 and matching[0]["enabled"] and matching[0]["binding"]["status"]=="approved"
         write_manifest(manifest)
         base=f"/me/user-data/apps/{app}"
-        env={"releaseId":rel,"hostPlatform":"linux/x86_64","runtime":"native"}
-        discovery=base+f"/declaration?releaseId={rel}&hostPlatform=linux%2Fx86_64&runtime=native"
-        assert req("GET",discovery.replace("native","proton"),a)[0]["groups"]==[]
+        env={"targetPlatform":"linux/x86_64","releaseId":rel,"hostPlatform":"linux/x86_64","runtime":"native"}
+        discovery=base+f"/declaration?releaseId={rel}&targetPlatform=linux/x86_64&hostPlatform=linux%2Fx86_64&runtime=native"
         plans=req("GET",discovery,a)[0]["groups"]
         assert len(plans)==2 and plans[0]["enabled"]
         rel_doc=f"/releases/{rel}/declarations"
         def refine(overrides,status=200):
             req("PUT",rel_doc,admin,{"data":{"appDepot":{"userDataOverrides":overrides}}},status,{"If-Match":req("GET",rel_doc,admin)[1]["etag"]})
-        replacement={**group["bindings"][0],"formatId":"different-format"}
-        override={"groupId":"progress","bindingId":"native","replacement":replacement}
-        refine([{**override,"groupId":"missing"}],422)
-        refine([{**override,"replacement":{**replacement,"releaseVersion":"never-matches"}}])
-        assert all(p["groupId"]!="progress" for p in req("GET",discovery,a)[0]["groups"])
-        refine([{**override,"replacement":{**replacement,"releaseVersion":"1"}}])
-        assert req("GET",discovery,a)[0]["groups"][0]["binding"]["formatId"]=="different-format"
-        refine([{**override,"replacement":None}])
-        assert len(req("GET",discovery,a)[0]["groups"])==1
-        refine([])
+        refine([],422)
         plans=req("GET",discovery,a)[0]["groups"]
-        endpoint=base+"/groups/progress/formats/profiles"
-        pref=base+"/groups/progress/preferences/native"
+        endpoint=base+"/groups/progress/formats/data"
+        pref=base+"/groups/progress/preferences/linux"
         approval={"env":env,"scopeDigest":plans[0]["scopeDigest"],"enabled":True}
         session,headers=req("POST","/auth/sessions",body={"username":"alice","password":password})
         browser={"Cookie":headers["set-cookie"].split(";")[0],"X-CSRF-Token":session["csrfToken"]}
@@ -190,7 +150,7 @@ def run(root):
         assert req("GET",discovery,bob)[0]["groups"][0]["policyState"]=="disabledByUser"
         assert req("GET",discovery,a)[0]["groups"][0]["enabled"]
         req("PUT",base+"/policy",bob,{"enabled":True},204)
-        assert plans[1]["policyState"]=="disabledByDefault"
+        assert plans[1]["policyState"]=="enabledByDefault"
         assert req("GET",discovery,bob)[0]["groups"][0]["policyState"]=="enabledByDefault"
         req("GET",endpoint+"/head",status=401)
         def prepare(actor,content,parent,deleted=None,path=endpoint,index=0,name="Save1.usa",status=200):
@@ -269,8 +229,8 @@ def run(root):
         prepare(a,None,head,status=400)
         empty=prepare(a,None,head,[{"source":"slots","key":"Save1.usa"}])
         commit(a,empty["uploadId"],201)
-        ini=base+"/groups/controls/formats/properties"
-        req("PUT",base+"/groups/controls/preferences/native",a,{**approval,"scopeDigest":plans[1]["scopeDigest"]},204)
+        ini=base+"/groups/controls/formats/data"
+        req("PUT",base+"/groups/controls/preferences/linux",a,{**approval,"scopeDigest":plans[1]["scopeDigest"]},204)
         local=b"\xef\xbb\xbf[Input]\r\n; note\r\nSpace=Jump\r\n[Graphics]\r\nWidth=1920\r\n"
         transfer=ini_adapter.read(local,"input","space","ascii-insensitive")
         assert transfer==b"Jump"
@@ -287,10 +247,10 @@ def run(root):
         req("PUT",pref,a,{**approval,"enabled":False},204);prepare(a,b"x",None,status=409)
         req("GET",loc,a,raw=True)
         req("PUT",pref,a,approval,204)
-        group["bindings"][0]["sources"][0]["depth"]=1
+        group["sources"][0]["depth"]=1
         write_manifest(manifest)
         prepare(a,b"x",None,status=409)
-        assert req("GET",discovery,a)[0]["groups"][0]["enabled"] is False
+        assert req("GET",discovery,a)[0]["groups"][0]["enabled"] is True
         if os.environ.get("CLOUD_BROWSER"):
             subprocess.run(["node",str(assets.parent/"tests/cloud-browser.mjs"),origin,app,rel],env={**os.environ,"CLOUD_FIXTURE_PASSWORD":password},check=True)
         req("PUT",base+"/policy",bob,{"enabled":False},204)
@@ -315,9 +275,8 @@ def run(root):
         # These are genuine Server transfers with simulated client environments.
         portable_app=req("POST","/apps",admin,{"name":"Portable progress"},201,{"Idempotency-Key":unique()})[0]["id"]
         portable_release=req("POST",f"/apps/{portable_app}/releases",admin,{"version":"v1.0 GOG"},201,{"Idempotency-Key":unique()})[0]["id"]
-        portable_group={**windows,"bindings":[{**binding,"status":"approved"} for binding in windows["bindings"]]}
-        portable_group["bindings"].append({**portable_group["bindings"][0],"id":"wine-linux64","runtime":"wine"})
-        for doc,value in [(f"/apps/{portable_app}/declarations",{"userData":{"version":1,"groups":[portable_group]}}),
+        portable_group={**windows,"sources":[{**windows["sources"][0],"locations":{"windows":{"root":"winDocuments","path":"Fixture/Saves"},"linux":{"root":"install","path":"Save"}}}]}
+        for doc,value in [(f"/apps/{portable_app}/declarations",{"userData":{"version":2,"groups":[portable_group]}}),
                           (f"/releases/{portable_release}/declarations",{"platforms":["windows/x86_64"]})]:
             req("PUT",doc,admin,{"data":{"appDepot":value}},200,{"If-Match":req("GET",doc,admin)[1]["etag"]})
         db.execute("update apps set state='Published',visibility='Public' where id=?",(portable_app,))
@@ -328,12 +287,30 @@ def run(root):
         for runtime in ("native","proton","wine","proton"):
             auth=device("alice")
             host="windows/x86_64" if runtime=="native" else "linux/x86_64"
-            portable_env={"hostPlatform":host,"runtime":runtime,"releaseId":portable_release}
-            plan,=req("GET",route+f"/declaration?releaseId={portable_release}&hostPlatform={host}&runtime={runtime}",auth)[0]["groups"]
+            portable_env={"targetPlatform":"windows/x86_64","hostPlatform":host,"runtime":runtime,"releaseId":portable_release}
+            plan,=req("GET",route+f"/declaration?releaseId={portable_release}&targetPlatform=windows/x86_64&hostPlatform={host}&runtime={runtime}",auth)[0]["groups"]
             assert plan["policyState"]=="enabledByDefault"
-            assert plan["binding"]["formatId"]=="overlord2-gog-v1" and plan["groupId"]=="progress"
+            assert plan["binding"]["formatId"]=="data" and plan["groupId"]=="progress"
             devices.append((auth,portable_env,plan["scopeDigest"]))
-        stream=route+"/groups/progress/formats/overlord2-gog-v1"
+        linux_release=req("POST",f"/apps/{portable_app}/releases",admin,{"version":"2","buildPlatform":"linux/x86_64"},201,{"Idempotency-Key":unique()})[0]["id"]
+        db.execute("update releases set state='Published' where id=?",(linux_release,))
+        db.commit()
+        auth=a2
+        linux_env={"targetPlatform":"linux/x86_64","releaseId":linux_release,"hostPlatform":"linux/x86_64","runtime":"native"}
+        plan,=req("GET",route+f"/declaration?releaseId={linux_release}&targetPlatform=linux/x86_64&hostPlatform=linux/x86_64&runtime=native",auth)[0]["groups"]
+        assert plan["binding"]["sources"][0]["path"]=="Save"
+        original_revision=req("GET",f"/apps/{portable_app}/declarations",admin)[0]["revisionId"]
+        for content in (b"release artifact one", b"replacement artifact"):
+            artifact="adtree:v1:sha256:"+hashlib.sha256(content).hexdigest()
+            db.execute("INSERT INTO artifacts(id,kind,size) VALUES(?,'Tree',0)",(artifact,))
+            db.execute("DELETE FROM associations WHERE release_id=?",(linux_release,))
+            db.execute("INSERT INTO associations(id,release_id,artifact_id) VALUES(?,?,?)",(unique(),linux_release,artifact))
+            db.commit()
+            effective,=req("GET",route+f"/declaration?releaseId={linux_release}&targetPlatform=linux/x86_64&hostPlatform=linux/x86_64&runtime=native",auth)[0]["groups"]
+            assert effective["scopeDigest"]==plan["scopeDigest"] and effective["appRevision"]==original_revision
+
+        devices.append((auth,linux_env,plan["scopeDigest"]))
+        stream=route+"/groups/progress/formats/data"
         parent=None
         for source,(auth,portable_env,scope) in enumerate(devices):
             for destination,(reader,_,_) in enumerate(devices):
@@ -392,13 +369,13 @@ def run(root):
         assert decide(conflict,latest,"keepHead")["revisionId"]==latest
         req("GET",endpoint+"/revisions/"+common,a,status=404)
         assert req("GET",endpoint+"/head",a)[0]["head"]["id"]==latest
-        source=group["bindings"][0]["sources"][0]
+        source=group["sources"][0]
         source.update(depth=0,exclude=["Save9.usa"])
         write_manifest(manifest)
         assert req("GET",discovery,admin)[0]["groups"][0]["policyState"]=="enabledByDefault"
         source["exclude"]=[]
         write_manifest(manifest)
-        assert req("GET",discovery,admin)[0]["groups"][0]["policyState"]=="reviewRequired"
+        assert req("GET",discovery,admin)[0]["groups"][0]["policyState"]=="enabledByDefault"
     print("Cloud Saves HTTP isolation, consent, file/INI, conflict, restore, deletion and backup passed")
 
 if __name__=="__main__":

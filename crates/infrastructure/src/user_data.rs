@@ -2,7 +2,7 @@
 use crate::catalog::CatalogError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 type Result<T> = std::result::Result<T, CatalogError>;
 fn ensure(ok: bool, reason: &'static str) -> Result<()> {
@@ -49,19 +49,55 @@ pub struct Group {
     #[serde(default)]
     pub description: String,
     pub category: String,
-    pub recommended: bool,
-    pub bindings: Vec<Binding>,
+    pub sources: Vec<MappedSource>,
 }
+#[derive(Clone, Deserialize, Serialize)]
+pub struct MappedSource {
+    pub id: String,
+    pub locations: BTreeMap<String, Location>,
+    #[serde(flatten)]
+    pub selection: Selection,
+}
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Location {
+    pub root: String,
+    pub path: String,
+}
+impl Group {
+    pub fn mapping(&self, target: &str) -> Option<Binding> {
+        let os = target.split('/').next()?;
+        let sources = self
+            .sources
+            .iter()
+            .map(|s| {
+                let location = s.locations.get(os)?;
+                Some(Source {
+                    id: s.id.clone(),
+                    root: location.root.clone(),
+                    path: location.path.clone(),
+                    selection: s.selection.clone(),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let managed = sources.iter().all(|s| s.root == "managedAppData");
+        Some(Binding {
+            id: os.into(),
+            status: "approved".into(),
+            platform: target.into(),
+            format_id: "data".into(),
+            mode: if managed { "managed" } else { "observed" }.into(),
+            sources,
+        })
+    }
+}
+/// Concrete inventory scope used by synchronization; never authored independently.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Binding {
     pub id: String,
     pub status: String,
     pub platform: String,
-    pub host_platform: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub release_version: Option<String>,
-    pub runtime: String,
     pub format_id: String,
     pub mode: String,
     pub sources: Vec<Source>,
@@ -102,77 +138,6 @@ pub struct Property {
     #[serde(default)]
     pub allowed_values: Vec<String>,
 }
-/// Conservative inclusion test for an existing approved binding. Patterns are
-/// compared literally: accepting fewer known include patterns can only narrow
-/// the selection; interpreting arbitrary glob equivalence is unnecessary.
-pub fn within_scope(current: &Binding, original: &Binding) -> bool {
-    let same_environment = current.id == original.id
-        && current.status == original.status
-        && current.platform == original.platform
-        && current.host_platform == original.host_platform
-        && current.format_id == original.format_id
-        && current.runtime == original.runtime
-        && current.mode == original.mode
-        && (original.release_version.is_none()
-            || current.release_version == original.release_version);
-    same_environment
-        && current.sources.iter().all(|s| {
-            original.sources.iter().any(|o| {
-                if o.id != s.id || o.path != s.path || o.root != s.root {
-                    return false;
-                }
-                match (&s.selection, &o.selection) {
-                    (Selection::File, Selection::File) => true,
-                    (Selection::Files { files }, Selection::Files { files: prior }) => {
-                        files.iter().all(|f| prior.contains(f))
-                    }
-                    (
-                        Selection::Directory {
-                            depth,
-                            include,
-                            exclude,
-                        },
-                        Selection::Directory {
-                            depth: d,
-                            include: i,
-                            exclude: e,
-                        },
-                    ) => {
-                        depth <= d
-                            && include.iter().all(|x| i.contains(x))
-                            && e.iter().all(|x| exclude.contains(x))
-                    }
-                    (
-                        Selection::Ini {
-                            encoding,
-                            case,
-                            properties,
-                        },
-                        Selection::Ini {
-                            encoding: e,
-                            case: c,
-                            properties: p,
-                        },
-                    ) => {
-                        encoding == e
-                            && case == c
-                            && properties.iter().all(|v| {
-                                p.iter().any(|o| {
-                                    v.section == o.section
-                                        && v.key == o.key
-                                        && (o.allowed_values.is_empty()
-                                            || (!v.allowed_values.is_empty()
-                                                && v.allowed_values
-                                                    .iter()
-                                                    .all(|x| o.allowed_values.contains(x))))
-                                })
-                            })
-                    }
-                    _ => false,
-                }
-            })
-        })
-}
 fn unique<'a>(values: impl Iterator<Item = &'a str>) -> bool {
     let mut names = HashSet::new();
     values
@@ -203,7 +168,7 @@ impl Manifest {
             "Unknown user data declaration field",
         )?;
         ensure(
-            m.version == 1 && m.groups.len() <= 32,
+            m.version == 2 && m.groups.len() <= 32,
             "Unsupported user data version or group count",
         )?;
         ensure(
@@ -226,24 +191,28 @@ impl Manifest {
                 "Unknown user data category",
             )?;
             ensure(
-                (1..=32).contains(&g.bindings.len())
-                    && unique(g.bindings.iter().map(|b| b.id.as_str())),
-                "Invalid or duplicate bindings",
+                (1..=32).contains(&g.sources.len())
+                    && unique(g.sources.iter().map(|s| s.id.as_str())),
+                "Invalid or duplicate logical sources",
             )?;
-            let mut environments = Vec::<&Binding>::new();
-            for b in &g.bindings {
-                ensure(
-                    !environments.iter().any(|v| {
-                        v.platform == b.platform
-                            && v.host_platform == b.host_platform
-                            && v.runtime == b.runtime
-                            && (v.release_version.is_none()
-                                || b.release_version.is_none()
-                                || v.release_version == b.release_version)
-                    }),
-                    "Ambiguous user data bindings",
-                )?;
-                environments.push(b);
+            let targets = &g.sources[0].locations;
+            ensure(
+                !targets.is_empty()
+                    && targets
+                        .keys()
+                        .all(|os| matches!(os.as_str(), "linux" | "windows")),
+                "Unknown or missing target OS",
+            )?;
+            ensure(
+                g.sources
+                    .iter()
+                    .all(|s| s.locations.keys().eq(targets.keys())),
+                "Each supported target must map the complete group",
+            )?;
+            for os in targets.keys() {
+                let b = g
+                    .mapping(os)
+                    .ok_or(CatalogError::UserData("Incomplete target mapping"))?;
                 b.validate()?;
                 for source in &b.sources {
                     if let Selection::Ini { properties, .. } = &source.selection {
@@ -264,33 +233,6 @@ impl Manifest {
 }
 impl Binding {
     fn validate(&self) -> Result<()> {
-        use app_depot_domain::recipe::platform;
-        ensure(
-            self.release_version.as_ref().is_none_or(|v| {
-                !v.trim().is_empty() && v.len() <= 128 && !v.chars().any(char::is_control)
-            }),
-            "Invalid release version constraint",
-        )?;
-        ensure(
-            slug(&self.id)
-                && slug(&self.format_id)
-                && matches!(self.status.as_str(), "candidate" | "approved"),
-            "Invalid binding identity or status",
-        )?;
-        ensure(
-            platform(&self.platform) && platform(&self.host_platform),
-            "Unknown build or host platform",
-        )?;
-        let os = |s: &str| s.split('/').next() == Some("windows");
-        ensure(
-            match self.runtime.as_str() {
-                "native" => self.platform.split('/').next() == self.host_platform.split('/').next(),
-                "wine" => os(&self.platform) && !os(&self.host_platform),
-                "proton" => os(&self.platform) && self.host_platform.starts_with("linux/"),
-                _ => false,
-            },
-            "Incompatible build, host or execution runtime",
-        )?;
         ensure(
             matches!(self.mode.as_str(), "managed" | "observed"),
             "Unknown user data mode",
@@ -312,7 +254,7 @@ impl Binding {
                     _ if self.mode == "managed" => false,
                     "install" => true,
                     "gameHome" => {
-                        self.platform.starts_with("linux/")
+                        self.platform.split('/').next() == Some("linux")
                             && s.path.contains('/')
                             && !matches!(
                                 s.path.split('/').next(),
@@ -329,10 +271,10 @@ impl Binding {
                             )
                     }
                     "winDocuments" | "winLocalAppData" | "winRoamingAppData" | "winSavedGames" => {
-                        os(&self.platform) && s.path.contains('/')
+                        self.platform.split('/').next() == Some("windows") && s.path.contains('/')
                     }
                     "xdgData" | "xdgConfig" => {
-                        self.platform.starts_with("linux/") && s.path.contains('/')
+                        self.platform.split('/').next() == Some("linux") && s.path.contains('/')
                     }
                     "macApplicationSupport" => {
                         self.platform.starts_with("macos/") && s.path.contains('/')
@@ -424,75 +366,6 @@ fn valid_pattern(s: &str) -> bool {
         && !matches!(s, "." | "..")
 }
 
-#[derive(Deserialize, Serialize, Clone)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Refinement {
-    pub group_id: String,
-    pub binding_id: String,
-    pub replacement: Option<Binding>,
-}
-pub fn refinements(v: &Value) -> Result<Vec<Refinement>> {
-    ensure(
-        serde_json::to_vec(v)?.len() <= 262144,
-        "Release refinements exceed 256 KiB",
-    )?;
-    let entries: Vec<Refinement> = serde_json::from_value(v.clone())
-        .map_err(|_| CatalogError::UserData("Invalid release binding refinement"))?;
-    ensure(
-        known_fields(v, &serde_json::to_value(&entries)?)
-            && v.as_array()
-                .is_some_and(|a| a.iter().all(|item| item.get("replacement").is_some())),
-        "Unknown refinement field",
-    )?;
-    let mut ids = HashSet::new();
-    ensure(entries.len() <= 32, "Too many release refinements")?;
-    for e in &entries {
-        ensure(
-            slug(&e.group_id) && slug(&e.binding_id) && ids.insert((&e.group_id, &e.binding_id)),
-            "Invalid or duplicate release refinement",
-        )?;
-        if let Some(b) = &e.replacement {
-            ensure(
-                b.id == e.binding_id,
-                "Refinement cannot change binding identity",
-            )?;
-            b.validate()?;
-        }
-    }
-    Ok(entries)
-}
-pub fn effective(app: &Value, release: &Value) -> Result<Manifest> {
-    let Some(v) = app.pointer("/appDepot/userData") else {
-        return Ok(Manifest {
-            version: 1,
-            groups: vec![],
-        });
-    };
-    let mut m = Manifest::parse(v)?;
-    if let Some(v) = release.pointer("/appDepot/userDataOverrides") {
-        for e in refinements(v)? {
-            let g = m
-                .groups
-                .iter_mut()
-                .find(|g| g.id == e.group_id)
-                .ok_or(CatalogError::UserData("Unknown refined group"))?;
-            let i = g
-                .bindings
-                .iter()
-                .position(|b| b.id == e.binding_id)
-                .ok_or(CatalogError::UserData("Unknown refined binding"))?;
-            if let Some(b) = e.replacement {
-                g.bindings[i] = b;
-            } else {
-                g.bindings.remove(i);
-            }
-        }
-        m.groups.retain(|g| !g.bindings.is_empty());
-        return Manifest::parse(&serde_json::to_value(m)?);
-    }
-    Ok(m)
-}
-
 fn basename_matches(pattern: &str, name: &str) -> bool {
     // Dynamic programming bounds even alternating '*' and '?' to O(pattern * name).
     let mut matched = vec![false; name.len() + 1];
@@ -562,26 +435,14 @@ impl Source {
 mod tests {
     use super::*;
     #[test]
-    fn automatic_scope_changes_require_provable_containment() {
-        let base = serde_json::json!({"id":"native","formatId":"slot","status":"approved","platform":"linux/x86_64","hostPlatform":"linux/x86_64","runtime":"native","mode":"observed","sources":[{"id":"slot","root":"install","path":"Save","type":"directory","include":["*.sav","*.dat"],"exclude":["private.dat"],"depth":2}]});
-        let binding = |v: &Value| serde_json::from_value::<Binding>(v.clone()).unwrap();
-        let mut narrow = base.clone();
-        narrow["sources"][0]["include"] = serde_json::json!(["*.sav"]);
-        narrow["sources"][0]["depth"] = 1.into();
-        assert!(within_scope(&binding(&narrow), &binding(&base)));
-        assert!(!within_scope(&binding(&base), &binding(&narrow)));
-        narrow["sources"][0]["exclude"] = serde_json::json!([]);
-        assert!(!within_scope(&binding(&narrow), &binding(&base)));
-    }
-    #[test]
     fn tournament_recipes_restrict_inventory_to_verified_entries() {
         let source = |recipe: &str| {
             let recipe: Value = serde_json::from_str(recipe).unwrap();
             let manifest = Manifest::parse(&recipe["userData"]).unwrap();
-            manifest.groups[0].bindings[0].sources[0].clone()
+            manifest.groups[0].mapping("linux/x86_64").unwrap().sources[0].clone()
         };
         let ladder = source(include_str!(
-            "../../../store/v4/recipes/org.oldunreal.unreal-tournament-goty.json"
+            "../../../store/v5/recipes/org.oldunreal.unreal-tournament-goty.json"
         ));
         for slot in 0..5 {
             assert!(ladder.permits_entry(&format!("UTMenu.SlotWindow/Saves[{slot}]")));
@@ -594,7 +455,7 @@ mod tests {
             assert!(!ladder.permits_entry(key));
         }
         let profile = source(include_str!(
-            "../../../store/v4/recipes/org.oldunreal.unreal-tournament-2004-ece.json"
+            "../../../store/v5/recipes/org.oldunreal.unreal-tournament-2004-ece.json"
         ));
         assert!(profile.permits_entry("SP_Fixture.uvx"));
         for key in [
@@ -608,9 +469,16 @@ mod tests {
     }
     #[test]
     fn observed_file_contract() {
-        let mut m = serde_json::json!({"version":1,"groups":[{"id":"story","category":"progress","recommended":true,"title":"Progress","bindings":[{"id":"native","formatId":"slot","status":"approved","platform":"linux/x86_64","hostPlatform":"linux/x86_64","runtime":"native","mode":"observed","sources":[{"id":"slot","root":"install","path":"Save/slot.bin","type":"file"}]}]}]});
-        Manifest::parse(&m).unwrap();
-        m["groups"][0]["bindings"][0]["sources"][0]["path"] = "../slot.bin".into();
+        let mut m = serde_json::json!({"version":2,"groups":[{"id":"story","category":"progress","title":"Progress","sources":[{"id":"slot","locations":{"windows":{"root":"install","path":"Save/slot.bin"},"linux":{"root":"gameHome","path":".story/slot.bin"}},"type":"file"}]}]});
+        let manifest = Manifest::parse(&m).unwrap();
+        let group = &manifest.groups[0];
+        assert_eq!(
+            group.mapping("windows/x86").unwrap().sources[0].path,
+            "Save/slot.bin"
+        );
+        assert_eq!(group.mapping("linux/x86_64").unwrap().sources[0].id, "slot");
+        assert!(group.mapping("macos/aarch64").is_none());
+        m["groups"][0]["sources"][0]["locations"]["linux"]["path"] = "../slot.bin".into();
         assert!(Manifest::parse(&m).is_err());
     }
 }

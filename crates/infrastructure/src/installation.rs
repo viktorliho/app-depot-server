@@ -22,22 +22,6 @@ pub fn platform_allowed(build: Option<&str>, data: &Value, platform: &str) -> bo
         })
 }
 
-/// Cloud requests do not identify the installed build. Resolve only an
-/// unambiguous target; never infer it from host, runtime or binding order.
-pub fn unique_release_platform<'a>(build: Option<&'a str>, data: &'a Value) -> Option<&'a str> {
-    let platform = match build {
-        Some(platform) => platform,
-        None => {
-            let list = platform_list(data.pointer("/appDepot/platforms")?)?;
-            let [platform] = list.as_slice() else {
-                return None;
-            };
-            *platform
-        }
-    };
-    platform_allowed(build, data, platform).then_some(platform)
-}
-
 pub fn parse(value: &Value) -> Result<Manifest, Error> {
     let version = value
         .get("version")

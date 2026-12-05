@@ -103,22 +103,10 @@ pub async fn put(
     if validator != etag("declarations", id, version) {
         return Err(CatalogError::StaleEtag);
     }
-    if let Some(overrides) = data.pointer("/appDepot/userDataOverrides") {
-        if scope != "Release" {
-            return Err(CatalogError::UserData(
-                "Binding refinements belong to Release declarations",
-            ));
-        }
-        let parent: String = sqlx::query_scalar("SELECT v.data_json FROM releases r JOIN declaration_documents d ON d.resource_id=r.app_id AND d.scope='App' JOIN declaration_revisions v ON v.id=d.revision_id WHERE r.id=?").bind(id).fetch_one(&mut *tx).await?;
-        let parent: Value = serde_json::from_str(&parent)?;
-        if parent.pointer("/appDepot/userData").is_none()
-            && !crate::user_data::refinements(overrides)?.is_empty()
-        {
-            return Err(CatalogError::UserData(
-                "Release refinement requires an App user data declaration",
-            ));
-        }
-        crate::user_data::effective(&parent, data)?;
+    if data.pointer("/appDepot/userDataOverrides").is_some() {
+        return Err(CatalogError::UserData(
+            "Cloud Saves are configured on the application",
+        ));
     }
     if let Some(manifest) = data.pointer("/appDepot/userData") {
         if scope != "App" {
@@ -156,52 +144,7 @@ pub async fn append(
         .bind(&revision_id).bind(scope).bind(id).bind(serde_json::to_string(data)?).execute(&mut **tx).await?;
     sqlx::query("UPDATE declaration_documents SET revision_id=?, etag_version=etag_version+1 WHERE scope=? AND resource_id=?")
         .bind(&revision_id).bind(scope).bind(id).execute(&mut **tx).await?;
-    if let Some(value) = data
-        .pointer("/appDepot/userData")
-        .filter(|_| scope == "App")
-    {
-        for group in crate::user_data::Manifest::parse(value)?.groups {
-            for binding in group.bindings.iter().filter(|b| b.status == "approved") {
-                tighten_default(tx, id, "", &group.id, binding).await?;
-            }
-        }
-    } else if let Some(value) = data
-        .pointer("/appDepot/userDataOverrides")
-        .filter(|_| scope == "Release")
-    {
-        let app: String = sqlx::query_scalar("SELECT app_id FROM releases WHERE id=?")
-            .bind(id)
-            .fetch_one(&mut **tx)
-            .await?;
-        for refinement in crate::user_data::refinements(value)? {
-            if let Some(binding) = refinement.replacement.filter(|b| b.status == "approved") {
-                tighten_default(tx, &app, id, &refinement.group_id, &binding).await?;
-            }
-        }
-    }
     Ok(revision_id)
-}
-
-// Retain a narrowed default as the ceiling for future implicit synchronization.
-// Returning to an older, broader selector must still go through review.
-async fn tighten_default(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    app: &str,
-    release: &str,
-    group: &str,
-    binding: &crate::user_data::Binding,
-) -> Result<(), CatalogError> {
-    let previous:Option<String>=sqlx::query_scalar("SELECT definition FROM cloud_default_scopes WHERE app=? AND release_id=? AND group_id=? AND binding=?")
-        .bind(app).bind(release).bind(group).bind(&binding.id).fetch_optional(&mut **tx).await?;
-    if let Some(old) = previous.and_then(|v| serde_json::from_str(&v).ok()) {
-        if crate::user_data::within_scope(binding, &old)
-            && !crate::user_data::within_scope(&old, binding)
-        {
-            sqlx::query("UPDATE cloud_default_scopes SET definition=? WHERE app=? AND release_id=? AND group_id=? AND binding=?")
-                .bind(serde_json::to_string(binding)?).bind(app).bind(release).bind(group).bind(&binding.id).execute(&mut **tx).await?;
-        }
-    }
-    Ok(())
 }
 
 pub async fn revisions(

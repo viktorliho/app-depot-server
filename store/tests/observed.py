@@ -371,8 +371,7 @@ os.execv(os.environ["FIXTURE_REAL_CURL"],[os.environ["FIXTURE_REAL_CURL"],*sys.a
         assert win["currentVersion"]=="win-5" and win["release"]!=before[win["platform"]],win
         assert all(b["release"]==before[b["platform"]] for b in builds if b["platform"]!=win["platform"])
         recipe["revision"]=5
-        recipe["userData"]=json.loads((repo/"store/v3/recipes/org.oldunreal.unreal-gold.json").read_text())["userData"]
-        recipe["userData"]["groups"][0]["bindings"][0]["releaseVersion"]="v4"
+        recipe["userData"]=json.loads((repo/"store/v5/recipes/org.oldunreal.unreal-gold.json").read_text())["userData"]
         app=first["app"]
         url=f"/apps/{app}/declarations"
         prior=api("GET",url)["revisionId"]
@@ -398,7 +397,7 @@ os.execv(os.environ["FIXTURE_REAL_CURL"],[os.environ["FIXTURE_REAL_CURL"],*sys.a
         managed=api("GET",url)
         assert managed["data"]["appDepot"]["userData"]==recipe["userData"]
         recipe["revision"]=7
-        recipe["userData"]["groups"][0]["bindings"][0]["sources"][0]["depth"]=1
+        recipe["userData"]["groups"][0]["sources"][0]["depth"]=1
         index(10,["demo","another","fresh"])
         api("POST","/admin/store/refresh")
         assert api("GET",url)==managed
@@ -411,7 +410,7 @@ os.execv(os.environ["FIXTURE_REAL_CURL"],[os.environ["FIXTURE_REAL_CURL"],*sys.a
         api("POST","/admin/store/refresh")
         assert api("GET",url)["data"]==custom
         recipe["revision"]=8
-        recipe["userData"]["groups"][0]["bindings"][0]["sources"][0]["depth"]=0
+        recipe["userData"]["groups"][0]["sources"][0]["depth"]=0
         index(11,["demo","another","fresh"])
         api("POST","/admin/store/refresh")
         assert api("GET",url)["data"]==custom

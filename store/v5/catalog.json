@@ -1,0 +1,18 @@
+{
+  "schema": "StoreCatalogV1",
+  "recipes": [
+    {
+      "id": "org.oldunreal.unreal-gold",
+      "sha256": "142b1bfa126caaadb31ba279505c17f9d14e5650125882308ce5bb55050d9453"
+    },
+    {
+      "id": "org.oldunreal.unreal-tournament-2004-ece",
+      "sha256": "2e15082458ebf324aab18af4a277d77c3e09bc819c01cd0711a6209c1094065f"
+    },
+    {
+      "id": "org.oldunreal.unreal-tournament-goty",
+      "sha256": "f0bcd95b5180bbfc90207f31d1a36568c2dc900acf67d925e6f1e24f8c579b87"
+    }
+  ],
+  "generation": 6
+}

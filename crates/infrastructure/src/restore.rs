@@ -228,7 +228,7 @@ pub async fn restore(
                 )
                 .fetch_one(&pool)
                 .await?;
-                if modern && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM save_streams) OR EXISTS(SELECT 1 FROM save_grants)").fetch_one(&pool).await? {
+                if modern && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM save_streams) OR EXISTS(SELECT 1 FROM save_group_optouts) OR EXISTS(SELECT 1 FROM save_app_optouts)").fetch_one(&pool).await? {
                     return Err(RestoreError::PrivateDataPresent);
                 }
                 let policies: bool = sqlx::query_scalar(

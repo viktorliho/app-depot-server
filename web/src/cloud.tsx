@@ -7,13 +7,15 @@ import { platforms, platformName } from './installation-review'
 
 export type Property = {section:string; key:string; allowedValues?:string[]}
 export type Source = {id:string; root:string; path:string; type:string; depth?:number; include?:string[]; exclude?:string[]; files?:string[]; encoding?:string; case?:string; properties?:Property[]}
-export type Binding = {id:string; status:string; platform:string; hostPlatform:string; releaseVersion?:string; runtime:string; formatId:string; mode:string; sources:Source[]}
-export type Group = {id:string; title:string; description?:string; category:string; recommended:boolean; bindings:Binding[]}
+export type Binding = {id:string; status:string; platform:string; formatId:string; mode:string; sources:Source[]}
+export type Target = 'windows'|'linux'
+export type MappedSource = Omit<Source,'path'|'root'> & {locations:Partial<Record<Target,{root:string;path:string}>>}
+export type Group = {id:string; title:string; description?:string; category:string; sources:MappedSource[]}
 export type Manifest = {version:number; groups:Group[]}
 type Build = {appId:string; name:string; releaseId:string; version:string|null; platform:string|null}
 type Stream = {appId:string; name:string; groupId:string; formatId:string; head:string|null}
 type Overview = {builds:Build[]; streams:Stream[]; bytesUsed:number; bytesLimit:number}
-type Environment = {releaseId:string; hostPlatform:string; runtime:string}
+type Environment = {releaseId:string; targetPlatform:string; hostPlatform:string; runtime:string}
 type Plan = {policyState:string;groupId:string; title:string; description:string; category:string; recommended:boolean; binding:Binding; enabled:boolean; scopeDigest:string; env:Environment}
 type Revision = {id:string; createdAt:number; deviceId:string|null; conflict:boolean; restoredFrom:string|null}
 const own = '/me/user-data'
@@ -73,12 +75,11 @@ export function AdminCloudPolicy({app}:{app?:string}) {
 const policyLabels:Record<string,string>={enabledByDefault:'Enabled by default',explicitlyEnabled:'Enabled by you',disabledByDefault:'Optional · disabled by default',disabledByUser:'Disabled by you',disabledByAdministrator:'Disabled by administrator',unsupported:'Unsupported binding',reviewRequired:'Scope review required'}
 function AvailableGroups({build}:{build:Build}) {
   const csrf=useAuth().state.session!.csrfToken
-  const [host,setHost]=useState(build.platform??'linux/x86_64')
-  const [runtime,setRuntime]=useState('native')
+  const [target,setTarget]=useState(build.platform??'linux/x86_64')
   const [error,setError]=useState<unknown>()
   const [busy,setBusy]=useState(false)
   const path=own+'/apps/'+build.appId
-  const url=path+'/declaration?'+new URLSearchParams({releaseId:build.releaseId,hostPlatform:host,runtime})
+  const url=path+'/declaration?'+new URLSearchParams({releaseId:build.releaseId,targetPlatform:target,hostPlatform:target,runtime:"native"})
   const plans=useResource(url,signal=>apiRequest<{groups:Plan[];personalAppEnabled:boolean;administrativelyEnabled:boolean}>(url,{authenticated:true,signal}).then(r=>r.value))
   async function toggle(p:Plan){
     setError(undefined);setBusy(true)
@@ -90,9 +91,8 @@ function AvailableGroups({build}:{build:Build}) {
     setBusy(true);setError(undefined)
     try{await apiRequest(path+'/policy',{method:'PUT',authenticated:true,csrf,...jsonBody({enabled:!plans.value!.personalAppEnabled})});plans.retry()}catch(e){setError(e)}finally{setBusy(false)}
   }
-  return <>{plans.value&&<label><input type="checkbox" disabled={busy} checked={plans.value.personalAppEnabled} onChange={()=>void toggleApp()}/> Use Cloud Saves for this application</label>}<div className="form-actions"><label>Host platform<select value={host} onChange={e=>setHost(e.target.value)}>{platforms.map(p=><option key={p} value={p}>{platformName(p)}</option>)}</select></label>
-    <label>Execution runtime<select value={runtime} onChange={e=>setRuntime(e.target.value)}>{['native','wine','proton'].map(x=><option key={x}>{x}</option>)}</select></label></div>
-    {plans.loading?<LoadingState/>:plans.error?<ProblemNotice error={plans.error}/>:!plans.value?.groups.length?<p>No binding for this environment.</p>:plans.value.groups.map(p=><article className="panel" key={p.groupId}>
+  return <>{plans.value&&<label><input type="checkbox" disabled={busy} checked={plans.value.personalAppEnabled} onChange={()=>void toggleApp()}/> Use Cloud Saves for this application</label>}<div className="form-actions"><label>Application target<select disabled={!!build.platform} value={target} onChange={e=>setTarget(e.target.value)}>{platforms.map(p=><option key={p} value={p}>{platformName(p)}</option>)}</select></label></div>
+    {plans.loading?<LoadingState/>:plans.error?<ProblemNotice error={plans.error}/>:!plans.value?.groups.length?<p>No save locations declared for this application target.</p>:plans.value.groups.map(p=><article className="panel" key={p.groupId}>
       <h3>{p.title}</h3><p>{p.category} · {p.binding.mode}{p.recommended?' · Recommended':''}</p><p>{p.description}</p><p>{policyLabels[p.policyState]}</p><details><summary>Synchronization scope</summary><ScopeList binding={p.binding}/></details>
       {p.binding.status!=='approved'?<p>Candidate awaiting verification</p>:<button className={p.enabled?'button button-secondary':'button button-primary'} disabled={busy||!plans.value?.personalAppEnabled||!plans.value?.administrativelyEnabled} onClick={()=>void toggle(p)}>{p.enabled?'Disable synchronization':p.policyState==='reviewRequired'?'Approve reviewed scope':'Enable synchronization'}</button>}
     </article>)}{error!==undefined&&<ProblemNotice error={error}/>}</>

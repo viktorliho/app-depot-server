@@ -150,6 +150,10 @@ paths:
         required: true
         schema:
           type: string
+      - name: targetPlatform
+        in: query
+        required: true
+        schema: {type: string}
       - name: hostPlatform
         in: query
         required: true
@@ -7157,12 +7161,15 @@ components:
       properties:
         releaseId:
           type: string
+        targetPlatform:
+          type: string
         hostPlatform:
           type: string
         runtime:
           type: string
       required:
       - releaseId
+      - targetPlatform
       - hostPlatform
       - runtime
       additionalProperties: false
@@ -7359,12 +7366,12 @@ components:
           type: boolean
         binding:
           type: object
-          description: Binding from the UserDataManifestV1 schema.
+          description: Effective source mapping for the installed application target. The internal formatId is data for every group.
         scopeDigest:
           type: string
         policyState:
           type: string
-          enum: [enabledByDefault, explicitlyEnabled, disabledByDefault, disabledByUser, disabledByAdministrator, unsupported, reviewRequired]
+          enum: [enabledByDefault, disabledByUser, disabledByAdministrator]
         enabled:
           type: boolean
       required:
@@ -9469,7 +9476,7 @@ components:
       type: object
       properties:
         userDataPolicyVersion: {type: integer, const: 1}
-        userDataVersions: {type: array, items: {type: integer, const: 1}}
+        userDataVersions: {type: array, items: {type: integer, const: 2}}
         anonymousReadEnabled: {type: boolean, description: Current public guest read policy.}
         serverId: {type: string, format: uuid}
         apiVersion:

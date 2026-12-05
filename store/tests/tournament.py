@@ -17,15 +17,13 @@ def adoption(repo, upstream, instance, origin, api, headers, etag):
         finally:
             del headers["Idempotency-Key"]
 
-    assert publish("v3") == 4
+    assert publish("v2") == 3
     apps = []
     with sqlite3.connect(instance / "db/catalog.sqlite") as db:
         for suffix, version in [("goty", "v469e"), ("2004-ece", "3374-rc3")]:
             product = "org.oldunreal.unreal-tournament-" + suffix
-            recipe = json.loads((repo / "store/v4/recipes" / (product + ".json")).read_bytes())
-            previous = json.loads((upstream / "recipes" / (product + ".json")).read_bytes())
-            manifest = recipe.pop("userData")
-            assert recipe.pop("revision") == previous.pop("revision") + 1 and recipe == previous
+            recipe = json.loads((repo / "store/v5/recipes" / (product + ".json")).read_bytes())
+            manifest = recipe["userData"]
             app = create("/apps", {"name": product})
             releases = []
             for platform, build in [("linux/x86_64", version), ("linux/x86_64", "other"), ("windows/x86_64", version)]:
@@ -41,7 +39,7 @@ def adoption(repo, upstream, instance, origin, api, headers, etag):
             apps.append((app, releases, manifest, api("GET", f"/apps/{app}/releases"), api("GET", f"/apps/{app}")))
     base = "/me/user-data/apps/"
     api("PUT", base + apps[0][0] + "/policy", {"enabled": False})
-    assert publish("v4") == 5
+    assert publish("v5") == 6
     assert api("GET", "/capabilities")["userDataPolicyVersion"] == 1
     saved = {}
     for app, releases, manifest, inventory, metadata in apps:
@@ -53,9 +51,9 @@ def adoption(repo, upstream, instance, origin, api, headers, etag):
         assert api("GET", f"/apps/{app}/releases") == inventory
         assert api("GET", f"/apps/{app}") == metadata
         def groups(release, host="linux%2Fx86_64", runtime="native"):
-            return api("GET", f"{base}{app}/declaration?releaseId={release}&hostPlatform={host}&runtime={runtime}")["groups"]
-        assert not groups(releases[1]) and not groups(releases[2])
-        assert not groups(releases[0], "linux%2Faarch64") and not groups(releases[0], runtime="proton")
+            return api("GET", f"{base}{app}/declaration?releaseId={release}&targetPlatform={host}&hostPlatform={host}&runtime={runtime}")["groups"]
+        assert groups(releases[1]) and not groups(releases[2])
+        assert groups(releases[0])[0]["binding"]["sources"] == groups(releases[1])[0]["binding"]["sources"]
         plan, = groups(releases[0])
         assert plan["binding"]["status"] == "approved" and plan["scopeDigest"]
         if app == apps[0][0]:
@@ -63,14 +61,14 @@ def adoption(repo, upstream, instance, origin, api, headers, etag):
             api("PUT", base + app + "/policy", {"enabled": True})
             plan, = groups(releases[0])
         assert plan["enabled"] and plan["policyState"] == "enabledByDefault"
-    assert api("POST", "/admin/store/refresh")["generation"] == 5
+    assert api("POST", "/admin/store/refresh")["generation"] == 6
     assert not api("GET", "/admin/store/observations")
     assert all(api("GET", url) == doc for url, doc in saved.items())
     # Exercise review of a customized scope and the revision-bound admin action.
     app = apps[1][0]
     url = f"/apps/{app}/declarations"
     custom = json.loads(json.dumps(saved[url]["data"]))
-    custom["appDepot"]["userData"]["groups"][0]["recommended"] = False
+    custom["appDepot"]["userData"]["groups"][0]["title"] = "Local label"
     headers["If-Match"] = etag(url)
     api("PUT", url, {"data": custom})
     del headers["If-Match"]
@@ -86,5 +84,5 @@ def adoption(repo, upstream, instance, origin, api, headers, etag):
     assert saved[url]["data"]["appDepot"]["userData"] == apps[1][2]
     assert saved[url]["data"]["fixture"] == {"preserve": True}
     with sqlite3.connect(instance / "db/catalog.sqlite") as db:
-        assert db.execute("SELECT count(*) FROM save_grants").fetchone() == (0,)
+        assert db.execute("SELECT count(*) FROM save_group_optouts").fetchone() == (0,)
     return saved

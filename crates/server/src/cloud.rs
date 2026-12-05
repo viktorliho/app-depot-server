@@ -128,6 +128,7 @@ async fn identity_context<'a>(
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Environment {
+    target_platform: String,
     release_id: String,
     host_platform: String,
     runtime: String,
@@ -150,60 +151,36 @@ struct Plan {
     policy_state: String,
 }
 async fn plans(c: &mut Context<'_>, app: &str, e: &Environment) -> Result<Vec<Plan>> {
-    let r=sqlx::query("SELECT r.version,r.build_platform,ad.revision_id apprev,ard.data_json appdoc,rd.revision_id relrev,rrd.data_json reldoc FROM releases r JOIN apps a ON a.id=r.app_id JOIN users u ON u.id=? JOIN declaration_documents ad ON ad.scope='App' AND ad.resource_id=a.id JOIN declaration_revisions ard ON ard.id=ad.revision_id JOIN declaration_documents rd ON rd.scope='Release' AND rd.resource_id=r.id JOIN declaration_revisions rrd ON rrd.id=rd.revision_id WHERE r.app_id=? AND r.id=? AND (r.state='Published' OR a.owner_id=u.id OR u.server_admin)").bind(&c.user).bind(app).bind(&e.release_id).fetch_optional(&mut *c.tx).await?.ok_or_else(missing)?;
+    let r=sqlx::query("SELECT r.build_platform,ad.revision_id apprev,ard.data_json appdoc,rd.revision_id relrev,rrd.data_json reldoc FROM releases r JOIN apps a ON a.id=r.app_id JOIN users u ON u.id=? JOIN declaration_documents ad ON ad.scope='App' AND ad.resource_id=a.id JOIN declaration_revisions ard ON ard.id=ad.revision_id JOIN declaration_documents rd ON rd.scope='Release' AND rd.resource_id=r.id JOIN declaration_revisions rrd ON rrd.id=rd.revision_id WHERE r.app_id=? AND r.id=? AND (r.state='Published' OR a.owner_id=u.id OR u.server_admin)").bind(&c.user).bind(app).bind(&e.release_id).fetch_optional(&mut *c.tx).await?.ok_or_else(missing)?;
     let release_doc = decode(r.get("reldoc"))?;
-    let manifest = user_data::effective(&decode(r.get("appdoc"))?, &release_doc)?;
+    let app_doc: Value = decode(r.get("appdoc"))?;
+    let Some(declaration) = app_doc.pointer("/appDepot/userData") else {
+        return Ok(Vec::new());
+    };
+    let manifest = user_data::Manifest::parse(declaration)?;
     let build_platform = r.get::<Option<String>, _>("build_platform");
-    let platform = app_depot_infrastructure::installation::unique_release_platform(
+    if !app_depot_infrastructure::installation::platform_allowed(
         build_platform.as_deref(),
         &release_doc,
-    );
+        &e.target_platform,
+    ) {
+        return Ok(Vec::new());
+    }
     let (admin_enabled, app_opted_out) = policy(c, app).await?;
     let mut out = Vec::new();
     for g in manifest.groups {
-        for b in g.bindings {
-            if Some(b.platform.as_str()) != platform
-                || b.release_version
-                    .as_deref()
-                    .is_some_and(|v| Some(v) != r.get::<Option<&str>, _>("version"))
-                || b.host_platform != e.host_platform
-                || b.runtime != e.runtime
-            {
-                continue;
-            }
-            let scope_digest = digest(encode(&(&g.id, &g.category, &b))?.as_bytes());
-            let saved: Option<(bool,String)> = sqlx::query_as("SELECT enabled,scope FROM save_grants WHERE owner=? AND app=? AND group_id=? AND (enabled=0 OR binding=?) ORDER BY enabled LIMIT 1")
-                .bind(&c.user).bind(app).bind(&g.id).bind(&b.id).fetch_optional(&mut *c.tx).await?;
-            let ceilings:Vec<(String,String,bool)>=sqlx::query_as(
-                "SELECT b.category,b.definition,u.legacy_cloud_account AND EXISTS(
-                    SELECT 1 FROM cloud_default_scopes h WHERE h.app=b.app AND h.group_id=b.group_id AND h.binding=b.binding AND h.legacy)
-                 FROM cloud_default_scopes b JOIN users u ON u.id=?
-                 WHERE b.app=? AND b.group_id=? AND b.binding=? AND (b.release_id='' OR (b.release_id=? AND json_extract(b.definition,'$.formatId')=?))"
-            ).bind(&c.user).bind(app).bind(&g.id).bind(&b.id).bind(&e.release_id).bind(&b.format_id).fetch_all(&mut *c.tx).await?;
-            let safe_default = !ceilings.is_empty()
-                && ceilings.iter().all(|(category, definition, legacy)| {
-                    !legacy
-                        && category == &g.category
-                        && serde_json::from_str::<Binding>(definition)
-                            .is_ok_and(|old| user_data::within_scope(&b, &old))
-                });
-            let state = if b.status != "approved" {
-                "unsupported"
-            } else if !admin_enabled {
+        if let Some(b) = g.mapping(&e.target_platform) {
+            let scope_digest = digest(encode(&(&g.id, &g.category, &b.id, &b.sources))?.as_bytes());
+            let group_disabled: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM save_group_optouts WHERE owner=? AND app=? AND group_id=?)")
+                .bind(&c.user).bind(app).bind(&g.id).fetch_one(&mut *c.tx).await?;
+            let state = if !admin_enabled {
                 "disabledByAdministrator"
-            } else if app_opted_out {
+            } else if app_opted_out || group_disabled {
                 "disabledByUser"
             } else {
-                match saved {
-                    Some((false, _)) => "disabledByUser",
-                    Some((true, scope)) if scope == scope_digest => "explicitlyEnabled",
-                    Some(_) => "reviewRequired",
-                    None if !g.recommended => "disabledByDefault",
-                    None if safe_default => "enabledByDefault",
-                    None => "reviewRequired",
-                }
+                "enabledByDefault"
             };
-            let enabled = matches!(state, "explicitlyEnabled" | "enabledByDefault");
+            let enabled = admin_enabled && !app_opted_out && !group_disabled;
             out.push(Plan {
                 env: e.clone(),
                 app_revision: r.get("apprev"),
@@ -212,7 +189,7 @@ async fn plans(c: &mut Context<'_>, app: &str, e: &Environment) -> Result<Vec<Pl
                 category: g.category.clone(),
                 title: g.title.clone(),
                 description: g.description.clone(),
-                recommended: g.recommended,
+                recommended: true,
                 binding: b,
                 scope_digest,
                 enabled,
@@ -315,7 +292,7 @@ async fn discover(
     let mut c = context(&s, &h, &app, false).await?;
     let (admin_enabled, app_opted_out) = policy(&mut c, &app).await?;
     Ok(Json(
-        json!({"version":1,"administrativelyEnabled":admin_enabled,"personalAppEnabled":!app_opted_out,"groups":plans(&mut c,&app,&e).await?}),
+        json!({"version":2,"administrativelyEnabled":admin_enabled,"personalAppEnabled":!app_opted_out,"groups":plans(&mut c,&app,&e).await?}),
     ))
 }
 #[derive(Deserialize)]
@@ -333,7 +310,7 @@ async fn grant(
 ) -> Result<StatusCode> {
     let mut c = context(&s, &h, &app, true).await?;
     sqlx::query("DELETE FROM save_uploads WHERE result IS NULL AND stream IN (SELECT id FROM save_streams WHERE owner=? AND app=? AND group_id=?) AND (?=0 OR (json_extract(plan,'$.binding.id')=? AND json_extract(plan,'$.scopeDigest')!=?))").bind(&c.user).bind(&app).bind(&group).bind(g.enabled).bind(&binding).bind(&g.scope_digest).execute(&mut *c.tx).await?;
-    let p = plans(&mut c, &app, &g.env)
+    plans(&mut c, &app, &g.env)
         .await?
         .into_iter()
         .find(|p| {
@@ -343,16 +320,17 @@ async fn grant(
                 && p.scope_digest == g.scope_digest
         })
         .ok_or_else(stale)?;
-    if g.enabled {
-        sqlx::query("DELETE FROM save_grants WHERE owner=? AND app=? AND group_id=? AND enabled=0")
-            .bind(&c.user)
-            .bind(&app)
-            .bind(&group)
-            .execute(&mut *c.tx)
-            .await?;
-    }
-    sqlx::query("INSERT INTO save_grants(owner,app,group_id,binding,scope,format,enabled) VALUES(?,?,?,?,?,?,?) ON CONFLICT(owner,app,group_id,binding) DO UPDATE SET scope=excluded.scope,format=excluded.format,enabled=excluded.enabled")
-        .bind(&c.user).bind(app).bind(group).bind(binding).bind(p.scope_digest).bind(p.binding.format_id).bind(g.enabled).execute(&mut *c.tx).await?;
+    let sql = if g.enabled {
+        "DELETE FROM save_group_optouts WHERE owner=? AND app=? AND group_id=?"
+    } else {
+        "INSERT OR IGNORE INTO save_group_optouts(owner,app,group_id) VALUES(?,?,?)"
+    };
+    sqlx::query(sql)
+        .bind(&c.user)
+        .bind(app)
+        .bind(group)
+        .execute(&mut *c.tx)
+        .await?;
     c.tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

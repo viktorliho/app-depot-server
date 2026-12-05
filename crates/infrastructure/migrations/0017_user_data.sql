@@ -1,8 +1,3 @@
-CREATE TABLE save_grants (
-    owner TEXT NOT NULL REFERENCES users(id), app TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
-    group_id TEXT NOT NULL, binding TEXT NOT NULL, format TEXT NOT NULL, scope TEXT NOT NULL,
-    PRIMARY KEY(owner,app,group_id,binding)
-);
 CREATE TABLE save_streams (
     id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id), app TEXT NOT NULL REFERENCES apps(id) ON DELETE RESTRICT,
     group_id TEXT NOT NULL, format TEXT NOT NULL, head TEXT,

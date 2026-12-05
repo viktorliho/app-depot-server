@@ -19,19 +19,20 @@ def unique_fields(pairs):
     return result
 
 
-def schema_for(name):
-    manifest = json.loads((ROOT / "schemas/user-data.json").read_text())
+def schema_for(name, directory=ROOT):
+    manifest = json.loads((directory / "schemas/user-data.json").read_text())
     Draft202012Validator.check_schema(manifest)
     registry = Registry().with_resource(manifest["$id"], Resource.from_contents(manifest))
-    schema = json.loads((ROOT / "schemas" / (name + ".json")).read_text())
+    schema = json.loads((directory / "schemas" / (name + ".json")).read_text())
     Draft202012Validator.check_schema(schema)
     return Draft202012Validator(schema, registry=registry)
 
 
 def validate(root=ROOT):
     catalog = json.loads((root / "catalog.json").read_bytes(), object_pairs_hook=unique_fields)
-    recipe_schema = schema_for("recipe")
-    schema_for("catalog").validate(catalog)
+    schemas = root if (root / "schemas").exists() else ROOT
+    recipe_schema = schema_for("recipe", schemas)
+    schema_for("catalog", schemas).validate(catalog)
     if catalog["schema"] != "StoreCatalogV1":
         raise ValueError("unsupported catalog")
     seen = set()
@@ -65,6 +66,7 @@ if __name__ == "__main__":
     validate()
     validate(ROOT.parent / "v3")
     validate(ROOT.parent / "v4")
+    validate(ROOT.parent / "v5")
     schema = schema_for("recipe")
     for candidate in sorted((ROOT.parent / "candidates").glob("*.json")):
         recipe = json.loads(candidate.read_bytes(), object_pairs_hook=unique_fields)

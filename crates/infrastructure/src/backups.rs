@@ -341,7 +341,7 @@ async fn run_one(
         .max_connections(1)
         .connect_with(options)
         .await?;
-    sqlx::raw_sql("DELETE FROM save_app_optouts; DELETE FROM save_grants; DELETE FROM save_streams; DELETE FROM save_blobs; UPDATE users SET legacy_cloud_account=1; UPDATE cloud_default_scopes SET legacy=1;")
+    sqlx::raw_sql("DELETE FROM save_app_optouts; DELETE FROM save_group_optouts; DELETE FROM save_streams; DELETE FROM save_blobs; UPDATE server_settings SET cloud_enabled=0;")
         .execute(&copy)
         .await?;
     sqlx::query("VACUUM INTO ?")

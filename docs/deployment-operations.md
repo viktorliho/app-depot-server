@@ -161,7 +161,7 @@ npm --prefix web ci
 npm --prefix web run test:unit
 npm --prefix web run build
 python3 store/validate.py
-target/debug/app-depot-server validate-store store/v4
+target/debug/app-depot-server validate-store store/v5
 python3 -B store/tests/observed.py target/debug/app-depot-server --tournaments
 ```
 
