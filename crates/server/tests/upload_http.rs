@@ -3329,9 +3329,9 @@ fn installer_stream(
 }
 
 #[tokio::test]
-#[ignore = "requires innoextract 1.9, Linux Landlock and GOG_TEST_FIXTURES"]
-async fn gog_import_recovers_from_interruption_rejects_changed_source_and_commits_manifest() {
-    let fixtures = std::path::PathBuf::from(std::env::var_os("GOG_TEST_FIXTURES").unwrap());
+#[ignore = "requires innoextract 1.9, Linux Landlock and INNO_TEST_FIXTURES"]
+async fn installer_import_recovers_from_interruption_rejects_changed_source_and_commits_manifest() {
+    let fixtures = std::path::PathBuf::from(std::env::var_os("INNO_TEST_FIXTURES").unwrap());
     let dir = tempfile::tempdir().unwrap();
     let managed = init_local(dir.path(), "crash", LocalMode::Dev).unwrap();
     let lock = lock_local(dir.path(), "crash", LocalMode::Dev).unwrap();
@@ -3360,7 +3360,7 @@ async fn gog_import_recovers_from_interruption_rejects_changed_source_and_commit
     drop(listener);
     let server = start(dir.path(), addr);
     let http = RecipeHttp { addr, token };
-    let analysis_path = "/server-imports/gog/analysis";
+    let analysis_path = "/server-imports/windows-installer/analysis";
     let body = json!({"rootId":"inbox","path":"install"});
     fs::copy(source.join("spanning.exe"), source.join("other.exe")).unwrap();
     let ambiguous = http
@@ -3379,8 +3379,8 @@ async fn gog_import_recovers_from_interruption_rejects_changed_source_and_commit
         &format!("/apps/{response}/releases"),
         json!({"version":"1"}),
     );
-    let input = json!({"rootId":"inbox","path":"install","mode":"GogOfflineInstaller",
-        "target":{"releaseId":release},"gogReview":{"setup":"spanning.exe","analysisId":report["analysisId"],"hints":{"gameVersion":"fixture-1"}}});
+    let input = json!({"rootId":"inbox","path":"install","mode":"WindowsInstaller",
+        "target":{"releaseId":release},"installerReview":{"setup":"spanning.exe","analysisId":report["analysisId"],"hints":{"applicationVersion":"fixture-1"}}});
 
     // Trailing bytes leave this parser's setup table intact but change the reviewed digest.
     let setup = source.join("spanning.exe");
@@ -3430,7 +3430,7 @@ async fn gog_import_recovers_from_interruption_rejects_changed_source_and_commit
         )
         .0;
     assert_eq!(
-        manifest["data"]["appDepot"]["gogOfflineInstaller"]["user"]["gameVersion"],
+        manifest["data"]["appDepot"]["windowsInstaller"]["user"]["applicationVersion"],
         "fixture-1"
     );
     assert_eq!(
@@ -3473,18 +3473,18 @@ async fn gog_import_recovers_from_interruption_rejects_changed_source_and_commit
     let working_directory = candidate
         .rsplit_once('/')
         .map_or("docs".into(), |(parent, _)| format!("{parent}/docs"));
-    let mut launch_input = json!({"rootId":"inbox","path":"launch","mode":"GogOfflineInstaller",
-        "target":{"releaseId":release},"gogReview":{"setup":"setup.exe","analysisId":launch_report["analysisId"],
+    let mut launch_input = json!({"rootId":"inbox","path":"launch","mode":"WindowsInstaller",
+        "target":{"releaseId":release},"installerReview":{"setup":"setup.exe","analysisId":launch_report["analysisId"],
         "hints":{"candidateExecutable":"missing.exe"},
         "entryPoint":{"platform":"windows/x86_64","workingDirectory":working_directory,"arguments":["--windowed mode",""]}}});
     let result = installer_stream(addr, &http.token, "missing-launch-file", &launch_input)
         .last()
         .unwrap();
-    assert_eq!(result["problem"]["code"], "invalid_gog_launch");
-    launch_input["gogReview"]["hints"]["candidateExecutable"] = json!(candidate);
+    assert_eq!(result["problem"]["code"], "invalid_installer_launch");
+    launch_input["installerReview"]["hints"]["candidateExecutable"] = json!(candidate);
 
     let mut unsafe_directory = launch_input.clone();
-    unsafe_directory["gogReview"]["entryPoint"]["workingDirectory"] = json!("../outside");
+    unsafe_directory["installerReview"]["entryPoint"]["workingDirectory"] = json!("../outside");
     let result = installer_stream(
         addr,
         &http.token,
@@ -3493,7 +3493,7 @@ async fn gog_import_recovers_from_interruption_rejects_changed_source_and_commit
     )
     .last()
     .unwrap();
-    assert_eq!(result["problem"]["code"], "invalid_gog_launch");
+    assert_eq!(result["problem"]["code"], "invalid_installer_launch");
 
     let declarations = format!("/releases/{release}/declarations");
     let set_platforms = |platform: &str| {
@@ -3513,7 +3513,7 @@ async fn gog_import_recovers_from_interruption_rejects_changed_source_and_commit
         .last()
         .unwrap();
     assert_eq!(
-        result["result"]["problem"]["code"], "gog_launch_platform",
+        result["result"]["problem"]["code"], "installer_launch_platform",
         "{result}"
     );
     let artifacts = format!("/releases/{release}/artifacts");
@@ -3541,7 +3541,7 @@ async fn gog_import_recovers_from_interruption_rejects_changed_source_and_commit
         )
         .0;
     let entry = &launch_document["data"]["appDepot"]["entryPoints"][0];
-    assert_eq!(entry["id"], "gog-launch");
+    assert_eq!(entry["id"], "installer-launch");
     assert_eq!(entry["platforms"], json!(["windows/x86_64"]));
     assert_eq!(entry["target"], json!({"type":"TreeFile","path":candidate}));
     assert_eq!(
@@ -3564,7 +3564,7 @@ async fn gog_import_recovers_from_interruption_rejects_changed_source_and_commit
         json!({"version":"candidate-only"}),
     );
     launch_input["target"]["releaseId"] = json!(candidate_release);
-    launch_input["gogReview"]
+    launch_input["installerReview"]
         .as_object_mut()
         .unwrap()
         .remove("entryPoint");
@@ -3596,7 +3596,7 @@ async fn gog_import_recovers_from_interruption_rejects_changed_source_and_commit
     let block = &candidate_document["data"]["appDepot"];
     assert!(block.get("entryPoints").is_none());
     assert_eq!(
-        block["gogOfflineInstaller"]["user"]["candidateExecutable"],
+        block["windowsInstaller"]["user"]["candidateExecutable"],
         candidate
     );
     let seed = http
@@ -3680,7 +3680,7 @@ async fn private_overlord_discovery_acceptance() {
     let report = http
         .json(
             "POST",
-            "/server-imports/gog/analysis",
+            "/server-imports/windows-installer/analysis",
             &[],
             Some(json!({"rootId":"inbox","path":"install"})),
             200,
@@ -3711,8 +3711,8 @@ async fn private_overlord_discovery_acceptance() {
         .iter()
         .any(|p| p["family"] == "physx" && p["status"] == "requiresMsi"));
 
-    let input = json!({"rootId":"inbox","path":"install","mode":"GogOfflineInstaller",
-        "target":{"newAppName":"Private fixture acceptance"}, "gogReview":{"setup":report["analysis"]["setup"], "analysisId":report["analysisId"],
+    let input = json!({"rootId":"inbox","path":"install","mode":"WindowsInstaller",
+        "target":{"newAppName":"Private fixture acceptance"}, "installerReview":{"setup":report["analysis"]["setup"], "analysisId":report["analysisId"],
         "confirmedLocale":"ru-RU","hints":{"candidateExecutable":proposal["suggestedLaunch"]},"entryPoint":{"platform":"windows/x86_64"}}});
     let result = installer_stream(addr, &http.token, "private-fixture-import", &input)
         .last()
@@ -3736,7 +3736,7 @@ async fn private_overlord_discovery_acceptance() {
         )
         .0;
     assert_eq!(
-        source_manifest["data"]["appDepot"]["gogOfflineInstaller"]["detected"]
+        source_manifest["data"]["appDepot"]["windowsInstaller"]["detected"]
             ["installationDiscovery"],
         *proposal
     );

@@ -1259,7 +1259,7 @@ impl UploadPort for UploadAdapter {
                         })
                     })
                 {
-                    return Err(UploadError::GogLaunchPlatform);
+                    return Err(UploadError::InstallerLaunchPlatform);
                 }
             }
             sqlx::query(
@@ -1381,9 +1381,9 @@ impl UploadPort for UploadAdapter {
                 self.mark_failed(id, "not_found", "Not found", 404, None)
                     .await
             }
-            UploadError::GogLaunchPlatform => {
+            UploadError::InstallerLaunchPlatform => {
                 self.mark_failed(
-                    id, "gog_launch_platform",
+                    id, "installer_launch_platform",
                     "Select a Windows platform supported by the Release or disable entry point creation.",
                     409, None,
                 ).await

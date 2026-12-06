@@ -30,6 +30,8 @@ pub enum Error {
     Source,
     Launch,
     Changed,
+    PasswordProtected,
+    ExternalPayload,
     MissingVolume,
     InvalidVolume,
     Format,
@@ -42,35 +44,43 @@ impl Error {
     pub fn problem(&self) -> (&'static str, &'static str) {
         match self {
             Self::Source => (
-                "invalid_gog_source",
+                "invalid_installer_source",
                 "Select a directory and a regular setup EXE.",
             ),
             Self::Launch => (
-                "invalid_gog_launch",
+                "invalid_installer_launch",
                 "Select a listed Windows EXE, an existing working directory and valid literal arguments.",
             ),
             Self::Changed => (
                 "source_changed",
                 "Installer files changed. Analyze the directory again.",
             ),
+            Self::PasswordProtected => (
+                "installer_password_protected",
+                "Select an unencrypted installer. Password-protected packages cannot be imported.",
+            ),
+            Self::ExternalPayload => (
+                "installer_external_payload",
+                "Only setup resources were found alongside an external archive helper. Select an installer containing application files in Inno Setup data, or import the application directory.",
+            ),
             Self::MissingVolume => (
-                "gog_missing_volume",
+                "installer_missing_volume",
                 "A required installer volume is missing. Check the EXE and BIN files.",
             ),
             Self::InvalidVolume => (
-                "gog_invalid_volume",
-                "Installer data is corrupt or its external archive format is unsupported.",
+                "installer_invalid_volume",
+                "Could not verify or extract the payload. Check that all installer files are complete and use supported Inno compression and disk slices.",
             ),
             Self::Format => (
-                "gog_unsupported_format",
-                "This is not a supported Inno Setup installer or its setup metadata is malformed.",
+                "installer_unsupported_format",
+                "Select a compatible Inno Setup installer. Its format, version or setup metadata could not be read safely.",
             ),
             Self::Limit => (
-                "gog_limit",
+                "installer_limit",
                 "Installer processing exceeded a resource or storage limit.",
             ),
             Self::Environment => (
-                "gog_unavailable",
+                "installer_unavailable",
                 "The innoextract 1.9 backend or its required Linux sandbox is unavailable.",
             ),
             Self::Cancelled => ("session_cancelled", "Installer processing cancelled."),
@@ -145,7 +155,7 @@ const UNKNOWN: &[&str] = &[
     "Setup scripts and conditional or post-install actions",
     "Registry, configuration, shortcuts and working-directory changes",
     "Prerequisite requirements, ordering and command-line arguments",
-    "Complete game language variants and optional component relationships",
+    "Complete application language variants and optional component relationships",
 ];
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -154,7 +164,7 @@ pub struct Hints {
     #[serde(default)]
     product_name: String,
     #[serde(default)]
-    game_version: String,
+    application_version: String,
     #[serde(default)]
     candidate_executable: String,
     #[serde(default)]
@@ -165,7 +175,7 @@ impl Hints {
     pub fn valid(&self) -> bool {
         [
             (&self.product_name, 255),
-            (&self.game_version, 255),
+            (&self.application_version, 255),
             (&self.candidate_executable, 1024),
             (&self.notes, 4096),
         ]
@@ -378,6 +388,7 @@ impl Work {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .args([
+                // The backend detects Galaxy reconstruction from setup headers; never force --gog.
                 "--color=0",
                 "--progress=0",
                 "--no-extract-unknown",
@@ -457,6 +468,9 @@ impl Work {
             .and_then(|line| line.rsplit_once("\" - setup data version "))
             .filter(|_| success)
             .ok_or(Error::Format)?;
+        if info.lines().any(|line| line.starts_with("Password hash:")) {
+            return Err(Error::PasswordProtected);
+        }
         if !info.lines().any(|line| line == "Setup is not passworded!") {
             return Err(Error::Format);
         }
@@ -816,6 +830,23 @@ fn parse_listing(text: &str) -> Result<Listing, Error> {
             listing.bytes = listing.bytes.zip(size).and_then(|(a, b)| a.checked_add(b));
         }
     }
+    // Some Inno wrappers store only setup resources and unpack external archives with ISDone.
+    if listing
+        .paths
+        .iter()
+        .any(|p| p.eq_ignore_ascii_case("tmp/ISDone.dll"))
+        && listing
+            .paths
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case("tmp/unarc.dll"))
+        && listing.paths.iter().all(|p| {
+            p.get(..4)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("tmp/"))
+                || p.to_ascii_lowercase().ends_with(".ico")
+        })
+    {
+        return Err(Error::ExternalPayload);
+    }
     if listing.paths.is_empty() {
         return Err(Error::Format);
     }
@@ -948,7 +979,7 @@ pub fn declaration(
         return Err(Error::Launch);
     }
     let reviewed_candidate = report.candidate_executables.contains(target);
-    let mut data = json!({"appDepot":{"label":"Recovered offline installer payload","gogOfflineInstaller":{
+    let mut data = json!({"appDepot":{"label":"Recovered installer payload","windowsInstaller":{
         "version":1,
         "analysis":report,
         "detected":{
@@ -985,7 +1016,7 @@ pub fn declaration(
             method["workingDirectory"] = json!(directory);
         }
         let mut entry = json!({
-            "id":"gog-launch", "target":{"type":"TreeFile","path":target},
+            "id":"installer-launch", "target":{"type":"TreeFile","path":target},
             "platforms":[launch.platform], "launch":method
         });
         if target.chars().count() <= 160 {
@@ -1026,9 +1057,35 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires innoextract 1.9, Linux Landlock and GOG_TEST_FIXTURES"]
+    fn external_archive_wrapper_cannot_register_setup_resources_as_application_content() {
+        let listing =
+            " - \"tmp/ISDone.dll\" (1 B)\n - \"tmp/unarc.dll\" (1 B)\n - \"app/setup.ico\" (1 B)";
+        assert!(matches!(
+            parse_listing(listing),
+            Err(Error::ExternalPayload)
+        ));
+        assert!(parse_listing(&format!("{listing}\n - \"app/program.dat\" (1 B)")).is_ok());
+    }
+
+    #[test]
+    fn output_validation_rejects_links() {
+        let scratch = tempfile::tempdir().unwrap();
+        let output = scratch.path().join("output");
+        fs::create_dir(&output).unwrap();
+        let outside = scratch.path().join("outside");
+        fs::write(&outside, b"fixture").unwrap();
+        let link = output.join("link");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        assert!(matches!(output_limits(&output), Err(Error::InvalidVolume)));
+        fs::remove_file(&link).unwrap();
+        fs::hard_link(outside, link).unwrap();
+        assert!(matches!(output_limits(&output), Err(Error::InvalidVolume)));
+    }
+
+    #[test]
+    #[ignore = "requires innoextract 1.9, Linux Landlock and INNO_TEST_FIXTURES"]
     fn supported_inno_engine_extracts_single_and_spanning_installers() {
-        let fixtures = PathBuf::from(std::env::var_os("GOG_TEST_FIXTURES").unwrap());
+        let fixtures = PathBuf::from(std::env::var_os("INNO_TEST_FIXTURES").unwrap());
         let scratch = tempfile::tempdir().unwrap();
         let source = tempfile::tempdir().unwrap();
         let root = ImportRoot::private_staging(source.path().to_owned()).unwrap();
@@ -1044,6 +1101,10 @@ mod tests {
             let (work, volumes) = Work::prepare(scratch.path(), &root, dir, setup, &flag).unwrap();
             assert_eq!(volumes.len(), count);
             let (report, listed) = work.inspect(setup.into(), volumes, &flag, true).unwrap();
+            assert_eq!(report.gog_game_id, None);
+            if dir == "single" {
+                assert_eq!(listed, BTreeSet::from(["app/payload.txt".into()]));
+            }
             assert_eq!(report.installer_version, "5.5.7");
             let (_, scan) = work.extract(&report, &listed, &flag).unwrap();
             assert!(!scan.files.is_empty());
@@ -1051,11 +1112,45 @@ mod tests {
             assert!(scan.files.iter().all(|file| file.sha256.len() == 64));
             let manifest = declaration(report, &Hints::default(), &scan, None).unwrap();
             assert_eq!(
-                manifest["appDepot"]["gogOfflineInstaller"]["installReadiness"],
+                manifest["appDepot"]["windowsInstaller"]["installReadiness"],
                 "Unknown"
             );
         }
+        for (setup, expected) in [
+            ("encrypted.exe", "installer_password_protected"),
+            ("unsupported.exe", "installer_unsupported_format"),
+        ] {
+            fs::copy(
+                fixtures.join("negative").join(setup),
+                source.path().join(setup),
+            )
+            .unwrap();
+            let (work, volumes) = Work::prepare(scratch.path(), &root, "", setup, &flag).unwrap();
+            let error = work
+                .inspect(setup.into(), volumes, &flag, true)
+                .err()
+                .unwrap();
+            assert_eq!(error.problem().0, expected);
+        }
         let multi = source.path().join("multi");
+        {
+            let (work, volumes) =
+                Work::prepare(scratch.path(), &root, "multi", "spanning.exe", &flag).unwrap();
+            let (report, listed) = work
+                .inspect("spanning.exe".into(), volumes, &flag, false)
+                .unwrap();
+            File::options()
+                .write(true)
+                .open(work.input.join("spanning-1b.bin"))
+                .unwrap()
+                .set_len(256)
+                .unwrap();
+            assert!(matches!(
+                work.extract(&report, &listed, &flag),
+                Err(Error::InvalidVolume)
+            ));
+        }
+        assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
         fs::remove_file(multi.join("spanning-1b.bin")).unwrap();
         let inspect = || {
             let (work, volumes) =

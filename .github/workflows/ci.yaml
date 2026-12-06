@@ -25,12 +25,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends innoextract libarchive-dev unshield 7zip
-          sh crates/server/tests/fixtures/prepare-gog.sh "$RUNNER_TEMP/gog-fixtures"
-          printf 'GOG_TEST_FIXTURES=%s\n' "$RUNNER_TEMP/gog-fixtures" >> "$GITHUB_ENV"
+          sh crates/server/tests/fixtures/prepare-inno.sh "$RUNNER_TEMP/inno-fixtures"
+          printf 'INNO_TEST_FIXTURES=%s\n' "$RUNNER_TEMP/inno-fixtures" >> "$GITHUB_ENV"
       - run: cargo test --workspace --locked
       - run: python3 crates/server/tests/fixtures/identity.py target/debug/app-depot-server
       - run: cargo test --locked -p app-depot-server --bin app-depot-server supported_inno_engine -- --ignored
-      - run: cargo test --locked -p app-depot-server --test upload_http gog_import_recovers -- --ignored
+      - run: cargo test --locked -p app-depot-server --test upload_http installer_import_recovers -- --ignored
       - run: npm --prefix web ci
       - run: npm --prefix web run test:unit
       - run: npm --prefix web run build

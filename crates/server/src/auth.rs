@@ -139,7 +139,7 @@ impl AuthState {
     }
 
     pub(crate) fn sign_import_analysis(&self, input: &str) -> String {
-        self.mac("gog-analysis-v1:", input)
+        self.mac("installer-analysis-v1:", input)
     }
 
     pub(crate) fn verify_import_analysis(&self, input: &str, signature: &str) -> bool {
@@ -148,7 +148,7 @@ impl AuthState {
         };
         let mut mac =
             HmacSha256::new_from_slice(&self.signing_key).expect("HMAC accepts any key size");
-        mac.update(b"gog-analysis-v1:");
+        mac.update(b"installer-analysis-v1:");
         mac.update(input.as_bytes());
         mac.verify_slice(&bytes).is_ok()
     }
@@ -335,9 +335,9 @@ impl From<UploadError> for ApiError {
                 "hash_mismatch",
                 "Hash mismatch",
             ),
-            UploadError::GogLaunchPlatform => (
+            UploadError::InstallerLaunchPlatform => (
                 StatusCode::CONFLICT,
-                "gog_launch_platform",
+                "installer_launch_platform",
                 "Select a Windows platform supported by the Release or disable entry point creation.",
             ),
             UploadError::ImmutableRelease => (

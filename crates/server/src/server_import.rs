@@ -1,7 +1,7 @@
 use crate::{
     auth::{authorize, ApiError, AuthState},
-    gog,
     import_source::{ImportRoot, Scan, SourceFile, SourcePage},
+    installer,
 };
 use app_depot_application::{
     upload::{
@@ -45,8 +45,8 @@ pub struct ImportState {
     pub inbox_path: PathBuf,
     pub active: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     pub permits: Arc<Semaphore>,
-    pub gog_permit: Arc<Semaphore>,
-    pub gog_scratch: Arc<PathBuf>,
+    pub installer_permit: Arc<Semaphore>,
+    pub installer_scratch: Arc<PathBuf>,
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -57,20 +57,20 @@ pub struct ImportRequest {
     mode: String,
     target: Target,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    gog_review: Option<GogReview>,
+    installer_review: Option<InstallerReview>,
     #[serde(skip)]
     store_declaration: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct GogReview {
+struct InstallerReview {
     setup: String,
     analysis_id: String,
     #[serde(default)]
-    hints: gog::Hints,
+    hints: installer::Hints,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    entry_point: Option<gog::EntryPoint>,
+    entry_point: Option<installer::EntryPoint>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     disabled_prerequisites: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -95,11 +95,11 @@ impl Drop for CancelOnDrop {
     }
 }
 
-fn gog_error(error: gog::Error) -> ApiError {
+fn installer_error(error: installer::Error) -> ApiError {
     let (code, title) = error.problem();
     let status = match error {
-        gog::Error::Environment => StatusCode::SERVICE_UNAVAILABLE,
-        gog::Error::Changed => StatusCode::CONFLICT,
+        installer::Error::Environment => StatusCode::SERVICE_UNAVAILABLE,
+        installer::Error::Changed => StatusCode::CONFLICT,
         _ => StatusCode::UNPROCESSABLE_ENTITY,
     };
     ApiError::problem(status, code, title)
@@ -109,12 +109,12 @@ fn review_binding(
     principal: &Principal,
     root: &ImportRoot,
     path: &str,
-    report: &gog::Analysis,
+    report: &installer::Analysis,
 ) -> String {
-    serde_json::json!([principal.id, root.id, path, gog::analysis_id(report)]).to_string()
+    serde_json::json!([principal.id, root.id, path, installer::analysis_id(report)]).to_string()
 }
 
-async fn analyze_gog(
+async fn analyze_installer(
     State(state): State<ImportState>,
     headers: HeaderMap,
     Json(input): Json<AnalysisRequest>,
@@ -122,7 +122,7 @@ async fn analyze_gog(
     let principal = authorize(&state.auth, &headers, true).await?;
     let root = root_for(&state, &input.root_id, &principal)?.clone();
     let permit = state
-        .gog_permit
+        .installer_permit
         .clone()
         .try_acquire_owned()
         .map_err(|_| UploadError::OperationRunning)?;
@@ -141,20 +141,20 @@ async fn analyze_gog(
     let result = tokio::task::spawn_blocking(move || {
         let _worker = worker;
         let _permit = permit;
-        let candidates = gog::candidates(&root, &input.path)?;
+        let candidates = installer::candidates(&root, &input.path)?;
         let setup = match input.setup {
             Some(setup) if candidates.contains(&setup) => setup,
-            Some(_) => return Err(gog::Error::Source),
+            Some(_) => return Err(installer::Error::Source),
             None if candidates.len() == 1 => candidates[0].clone(),
-            None if candidates.is_empty() => return Err(gog::Error::Source),
+            None if candidates.is_empty() => return Err(installer::Error::Source),
             None => return Ok(serde_json::json!({"candidates": candidates, "analysis": null, "analysisId": null})),
         };
-        let (work, volumes) = gog::Work::prepare(&state.gog_scratch, &root, &input.path, &setup, &flag)?;
+        let (work, volumes) = installer::Work::prepare(&state.installer_scratch, &root, &input.path, &setup, &flag)?;
         let (analysis, paths) = work.inspect(setup, volumes, &flag, true)?;
         let proposal = work.discovery_preview(&analysis, &paths, &flag)?;
         let id = state.auth.sign_import_analysis(&review_binding(&principal, &root, &input.path, &analysis));
         Ok(serde_json::json!({"candidates": candidates, "analysis": analysis, "analysisId": id, "proposal": proposal}))
-    }).await.map_err(|_| ApiError::server())?.map_err(gog_error)?;
+    }).await.map_err(|_| ApiError::server())?.map_err(installer_error)?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(result)).into_response())
 }
 
@@ -354,12 +354,12 @@ async fn start(
         .to_owned();
     if !matches!(
         input.mode.as_str(),
-        "BareFile" | "BareTree" | "ZipImport" | "GogOfflineInstaller"
+        "BareFile" | "BareTree" | "ZipImport" | "WindowsInstaller"
     ) {
         return Err(UploadError::UnsupportedKind.into());
     }
-    match (input.mode.as_str(), input.gog_review.as_ref()) {
-        ("GogOfflineInstaller", Some(review))
+    match (input.mode.as_str(), input.installer_review.as_ref()) {
+        ("WindowsInstaller", Some(review))
             if review.analysis_id.len() == 64
                 && review.analysis_id.bytes().all(|b| b.is_ascii_hexdigit())
                 && review.hints.valid()
@@ -376,14 +376,14 @@ async fn start(
                 && review.confirmed_locale.as_deref().is_none_or(|tag| {
                     tag.len() <= 80 && app_depot_domain::installation::language_id(tag)
                 }) => {}
-        ("GogOfflineInstaller", _) | (_, Some(_)) => return Err(UploadError::Invalid.into()),
+        ("WindowsInstaller", _) | (_, Some(_)) => return Err(UploadError::Invalid.into()),
         _ => {}
     }
     let root = root_for(&state, &input.root_id, &principal)?.clone();
     // Validate source syntax before persisting the idempotency binding.
     if !input.path.is_empty() {
         app_depot_domain::tree::validate_path(&input.path).map_err(|_| UploadError::Invalid)?;
-    } else if !matches!(input.mode.as_str(), "BareTree" | "GogOfflineInstaller") {
+    } else if !matches!(input.mode.as_str(), "BareTree" | "WindowsInstaller") {
         return Err(UploadError::Invalid.into());
     }
     let active_key = format!("{}:{key}", principal.id);
@@ -528,13 +528,13 @@ async fn run_import(
     let transfer_root;
     let scan;
     let manifest;
-    if let Some(review) = &input.gog_review {
+    if let Some(review) = &input.installer_review {
         let _permit = state
-            .gog_permit
+            .installer_permit
             .clone()
             .try_acquire_owned()
             .map_err(|_| UploadError::OperationRunning)?;
-        let scratch = state.gog_scratch.clone();
+        let scratch = state.installer_scratch.clone();
         let source = root.clone();
         let auth = state.auth.clone();
         let reviewing_principal = principal.clone();
@@ -544,22 +544,22 @@ async fn run_import(
         emit(tx, serde_json::json!({"phase":"ExtractingInstaller"})).await;
         let result = tokio::task::spawn_blocking(move || {
             let (work, volumes) =
-                gog::Work::prepare(&scratch, &source, &path, &review.setup, &flag)?;
+                installer::Work::prepare(&scratch, &source, &path, &review.setup, &flag)?;
             let (report, listed) = work.inspect(review.setup, volumes, &flag, false)?;
             if !auth.verify_import_analysis(
                 &review_binding(&reviewing_principal, &source, &path, &report),
                 &review.analysis_id,
             ) {
-                return Err(gog::Error::Changed);
+                return Err(installer::Error::Changed);
             }
             let (root, scan) = work.extract(&report, &listed, &flag)?;
-            let proposal = gog::Work::discovery_import(&report, &root, &scan, &flag);
+            let proposal = installer::Work::discovery_import(&report, &root, &scan, &flag);
             if flag.load(Ordering::Relaxed) {
-                return Err(gog::Error::Cancelled);
+                return Err(installer::Error::Cancelled);
             }
             let mut manifest =
-                gog::declaration(report, &review.hints, &scan, review.entry_point.as_ref())?;
-            let source = &mut manifest["appDepot"]["gogOfflineInstaller"];
+                installer::declaration(report, &review.hints, &scan, review.entry_point.as_ref())?;
+            let source = &mut manifest["appDepot"]["windowsInstaller"];
             source["detected"]["installationDiscovery"] = serde_json::json!(proposal);
             if !review.disabled_prerequisites.is_empty() {
                 source["user"]["disabledPrerequisites"] =
@@ -749,7 +749,7 @@ pub(crate) async fn import_store_tree(
         path: String::new(),
         mode: "BareTree".into(),
         target,
-        gog_review: None,
+        installer_review: None,
         store_declaration: Some(declaration),
     };
     // A restored or expired upload has an immutable terminal result. Derive
@@ -931,7 +931,10 @@ pub fn router(state: ImportState) -> Router {
         .route("/admin/import-sources", get(admin_sources))
         .route("/server-imports/roots", get(list_roots))
         .route("/server-imports/roots/{id}/entries", get(browse))
-        .route("/server-imports/gog/analysis", post(analyze_gog))
+        .route(
+            "/server-imports/windows-installer/analysis",
+            post(analyze_installer),
+        )
         .route("/server-imports", post(start).delete(cancel))
         .with_state(state)
 }

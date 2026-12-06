@@ -103,7 +103,7 @@ export function EntryPointDialog({ item, releaseId, associationId, allowed, targ
   const windowsTargets = ['windows/x86_64', 'windows/aarch64'].filter(platform => !releasePlatforms.length || releasePlatforms.includes(platform))
   function useCandidate() {
     setEntries(current => [...current, {
-      id: current.some(entry => entry.id === 'gog-launch') ? idempotencyKey() : 'gog-launch',
+      id: current.some(entry => entry.id === 'installer-launch') ? idempotencyKey() : 'installer-launch',
       label: Array.from(candidate).length <= 160 ? candidate : undefined, target: { type: 'TreeFile', path: candidate },
       platforms: [windowsTargets[0]], launch: { method: 'NativePortableV1' },
     }])
@@ -119,8 +119,8 @@ export function EntryPointDialog({ item, releaseId, associationId, allowed, targ
       {validation.loading ? <LoadingState label="Checking saved references…" /> : validation.error ? <ProblemNotice error={validation.error} retry={validation.retry} /> : validation.value && <p role="status">Saved references: {validation.value.status}{validation.value.items.some(value => value.status !== 'Valid') && ` (${validation.value.items.filter(value => value.status !== 'Valid').map(value => `#${value.index + 1} ${value.status}`).join(', ')})`}</p>}
       {validation.value && <p role="status">Portable launches: {validation.value.launchStatus}{validation.value.selectionRequiredFor.length > 0 && ` · explicit selection required for ${validation.value.selectionRequiredFor.join(', ')}`}</p>}
       {allowed && structured && showCandidate && !releaseDeclaration.loading && !releaseDeclaration.error && (
-        windowsTargets.length ? <button className="button button-secondary" onClick={useCandidate}>Create entry point from GOG candidate</button> :
-          <p>Declare a supported Windows platform for this release before using the GOG candidate.</p>
+        windowsTargets.length ? <button className="button button-secondary" onClick={useCandidate}>Create entry point from installer candidate</button> :
+          <p>Declare a supported Windows platform for this release before using the installer candidate.</p>
       )}
       {!structured && <p role="alert">This declaration does not use an editable entry-point structure. Its JSON is preserved. Use the raw declaration editor on the Release page.</p>}
       {structured && !entries.length && <EmptyState title="No entry points" detail="Select a file in the Explorer to add an entry point." />}

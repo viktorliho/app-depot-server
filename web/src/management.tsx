@@ -1,6 +1,6 @@
 import { platformName, platforms as buildPlatforms } from './installation-review'
 import { InstallationConfiguration } from './installation'
-import { depot, fileSize, GogInstallation, ReleaseLaunches, record, strings, text } from './release-information'
+import { depot, fileSize, InstallerInformation, ReleaseLaunches, record, strings, text } from './release-information'
 import { RecipeSection } from './recipes'
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router'
@@ -359,7 +359,7 @@ export function ReleaseDetail() {
     </>}</section>}
     {snapshot.value && !derived && section === 'Launch' && <ReleaseLaunches snapshot={snapshot.value} path={path} editable={allowed} />}
     {installationSnapshot && (installationVisited || section === 'Installation') && <div hidden={section !== 'Installation'}><InstallationConfiguration key={release!.id} releaseId={release!.id} derived={derived} editable={allowed} snapshot={installationSnapshot} onSaved={snapshot.retry} /></div>}
-    {snapshot.value && !derived && section === 'Installation' && <GogInstallation snapshot={snapshot.value} path={path} />}
+    {snapshot.value && !derived && section === 'Installation' && <InstallerInformation snapshot={snapshot.value} path={path} />}
     {snapshot.value && section === 'Overview' && <section className="panel"><h2>Release notes and description</h2>
       {notes && <p className="release-prose">{notes}</p>}{description && <p className="release-prose">{description}</p>}
       {!notes && !description && <p>No notes or description provided.</p>}

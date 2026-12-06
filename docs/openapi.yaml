@@ -5811,11 +5811,11 @@ paths:
           description: Requires a Tree within the discovery inventory limit
         '429':
           description: Discovery is busy
-  /server-imports/gog/analysis:
+  /server-imports/windows-installer/analysis:
     post:
-      operationId: analyzeGogOfflineInstaller
+      operationId: analyzeWindowsInstaller
       tags: [Server Storage]
-      summary: Analyze a supported offline installer directory
+      summary: Analyze a compatible Inno Setup installer in server storage
       parameters:
       - name: X-CSRF-Token
         in: header
@@ -5826,7 +5826,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/GogAnalysisRequest'
+              $ref: '#/components/schemas/InstallerAnalysisRequest'
       responses:
         '200':
           description: Setup choices or a verified report with the analysis identity.
@@ -5836,7 +5836,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/GogAnalysisResult'
+                $ref: '#/components/schemas/InstallerAnalysisResult'
         '401':
           description: Authentication required.
           content:
@@ -8534,7 +8534,7 @@ components:
           - { type: 'null' }
       required: [items, nextCursor]
       additionalProperties: false
-    GogAnalysisRequest:
+    InstallerAnalysisRequest:
       type: object
       required: [rootId, path]
       additionalProperties: false
@@ -8562,7 +8562,7 @@ components:
               status: { enum: [ready, duplicate, alternative, requiresMsi, unresolved] }
               evidence: { type: string }
               supportingFiles: { type: array, items: { type: string } }
-    GogInstallationProposal:
+    InstallerProposal:
       allOf:
         - $ref: '#/components/schemas/InstallationDiscoveryReport'
         - type: object
@@ -8585,7 +8585,7 @@ components:
                       originalArgumentText: { type: [string, 'null'] }
                       requiresElevation: { type: boolean }
                       conditions: { type: array, items: { type: string } }
-    GogAnalysisResult:
+    InstallerAnalysisResult:
       type: object
       required: [candidates, analysis, analysisId]
       additionalProperties: false
@@ -8597,14 +8597,14 @@ components:
           items: { type: string }
         analysis:
           oneOf:
-          - $ref: '#/components/schemas/GogAnalysis'
+          - $ref: '#/components/schemas/InstallerAnalysis'
           - type: 'null'
         proposal:
-          $ref: '#/components/schemas/GogInstallationProposal'
+          $ref: '#/components/schemas/InstallerProposal'
         analysisId:
           type: [string, 'null']
           pattern: '^[0-9a-f]{64}$'
-    GogVolume:
+    InstallerVolume:
       type: object
       required: [name, size, sha256, container]
       additionalProperties: false
@@ -8613,7 +8613,7 @@ components:
         size: { type: integer, minimum: 0 }
         sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
         container: { type: string, enum: [PortableExecutable, InnoDiskSlice, Unknown] }
-    GogAnalysis:
+    InstallerAnalysis:
       type: object
       required: [setup, productName, installerVersion, installerFormat, gogGameId, engine, engineVersion, volumes, installerLanguages, languageTaggedFiles, redistributableRoots, candidateExecutables, optionalComponents, missingVolumes, listedFileCount, approximateOutputBytes, unknownActions]
       additionalProperties: false
@@ -8630,7 +8630,7 @@ components:
           minItems: 1
           maxItems: 128
           items:
-            $ref: '#/components/schemas/GogVolume'
+            $ref: '#/components/schemas/InstallerVolume'
         installerLanguages:
           type: array
           uniqueItems: true
@@ -8655,15 +8655,15 @@ components:
         unknownActions:
           type: array
           items: { type: string }
-    GogReviewHints:
+    InstallerReviewHints:
       type: object
       additionalProperties: false
       properties:
         productName: { type: string, maxLength: 255, default: '' }
-        gameVersion: { type: string, maxLength: 255, default: '' }
+        applicationVersion: { type: string, maxLength: 255, default: '' }
         candidateExecutable: { type: string, maxLength: 1024, default: '' }
         notes: { type: string, maxLength: 4096, default: '' }
-    GogEntryPoint:
+    InstallerEntryPoint:
       type: object
       additionalProperties: false
       required: [platform]
@@ -8680,7 +8680,7 @@ components:
           default: []
           description: Literal process arguments. Controls are forbidden. UTF-8 limits are 4096 bytes per argument and 16384 in total.
           items: { type: string, maxLength: 4096 }
-    GogReview:
+    InstallerReview:
       type: object
       required: [setup, analysisId]
       additionalProperties: false
@@ -8688,9 +8688,9 @@ components:
         setup: { type: string }
         analysisId: { type: string, pattern: '^[0-9a-f]{64}$' }
         hints:
-          $ref: '#/components/schemas/GogReviewHints'
+          $ref: '#/components/schemas/InstallerReviewHints'
         entryPoint:
-          $ref: '#/components/schemas/GogEntryPoint'
+          $ref: '#/components/schemas/InstallerEntryPoint'
         confirmedLocale: { type: string, maxLength: 80, pattern: '^[A-Za-z][A-Za-z0-9]{0,7}(-[A-Za-z0-9]{1,8})*$' }
         confirmedBundledLocales:
           type: array
@@ -8702,15 +8702,15 @@ components:
           type: array
           maxItems: 64
           items: { type: string }
-    GogInstallationManifestV1:
+    InstallerSourceManifestV1:
       type: object
-      description: Initial data.appDepot.gogOfflineInstaller association declaration.
+      description: Initial data.appDepot.windowsInstaller association declaration.
       required: [version, analysis, detected, user, payload, installReadiness]
       additionalProperties: false
       properties:
         version: { const: 1 }
         analysis:
-          $ref: '#/components/schemas/GogAnalysis'
+          $ref: '#/components/schemas/InstallerAnalysis'
         detected:
           type: object
           required: [platformFamily, evidence, redistributableRoots, candidateExecutables]
@@ -8725,13 +8725,13 @@ components:
               type: array
               items: { type: string }
             installationDiscovery:
-              $ref: '#/components/schemas/GogInstallationProposal'
+              $ref: '#/components/schemas/InstallerProposal'
         user:
           type: object
           additionalProperties: false
           properties:
             productName: { type: string, maxLength: 255, default: '' }
-            gameVersion: { type: string, maxLength: 255, default: '' }
+            applicationVersion: { type: string, maxLength: 255, default: '' }
             candidateExecutable: { type: string, maxLength: 1024, default: '' }
             notes: { type: string, maxLength: 4096, default: '' }
             confirmedLocale: { type: string, maxLength: 80, pattern: '^[A-Za-z][A-Za-z0-9]{0,7}(-[A-Za-z0-9]{1,8})*$' }
@@ -8760,20 +8760,20 @@ components:
       properties:
         rootId: { type: string }
         path: { type: string }
-        mode: { type: string, enum: [BareFile, BareTree, ZipImport, GogOfflineInstaller] }
+        mode: { type: string, enum: [BareFile, BareTree, ZipImport, WindowsInstaller] }
         target:
           $ref: '#/components/schemas/UploadTarget'
-        gogReview:
-          $ref: '#/components/schemas/GogReview'
+        installerReview:
+          $ref: '#/components/schemas/InstallerReview'
       required: [rootId, path, mode, target]
       if:
         properties:
-          mode: { const: GogOfflineInstaller }
+          mode: { const: WindowsInstaller }
       then:
-        required: [gogReview]
+        required: [installerReview]
       else:
         not:
-          required: [gogReview]
+          required: [installerReview]
       additionalProperties: false
     ServerImportProgress:
       type: object
@@ -9801,14 +9801,14 @@ components:
             const: urn:app-depot:problem:recipe_limit
       - properties:
           code:
-            const: invalid_gog_launch
+            const: invalid_installer_launch
           type:
-            const: urn:app-depot:problem:invalid_gog_launch
+            const: urn:app-depot:problem:invalid_installer_launch
       - properties:
           code:
-            const: gog_launch_platform
+            const: installer_launch_platform
           type:
-            const: urn:app-depot:problem:gog_launch_platform
+            const: urn:app-depot:problem:installer_launch_platform
       - properties:
           code:
             const: installation_invalid
@@ -9856,34 +9856,44 @@ components:
             const: urn:app-depot:problem:installation_limit
       - properties:
           code:
-            const: invalid_gog_source
+            const: invalid_installer_source
           type:
-            const: urn:app-depot:problem:invalid_gog_source
+            const: urn:app-depot:problem:invalid_installer_source
       - properties:
           code:
-            const: gog_missing_volume
+            const: installer_external_payload
           type:
-            const: urn:app-depot:problem:gog_missing_volume
+            const: urn:app-depot:problem:installer_external_payload
       - properties:
           code:
-            const: gog_invalid_volume
+            const: installer_password_protected
           type:
-            const: urn:app-depot:problem:gog_invalid_volume
+            const: urn:app-depot:problem:installer_password_protected
       - properties:
           code:
-            const: gog_unsupported_format
+            const: installer_missing_volume
           type:
-            const: urn:app-depot:problem:gog_unsupported_format
+            const: urn:app-depot:problem:installer_missing_volume
       - properties:
           code:
-            const: gog_limit
+            const: installer_invalid_volume
           type:
-            const: urn:app-depot:problem:gog_limit
+            const: urn:app-depot:problem:installer_invalid_volume
       - properties:
           code:
-            const: gog_unavailable
+            const: installer_unsupported_format
           type:
-            const: urn:app-depot:problem:gog_unavailable
+            const: urn:app-depot:problem:installer_unsupported_format
+      - properties:
+          code:
+            const: installer_limit
+          type:
+            const: urn:app-depot:problem:installer_limit
+      - properties:
+          code:
+            const: installer_unavailable
+          type:
+            const: urn:app-depot:problem:installer_unavailable
       - properties:
           code:
             const: source_changed
@@ -10173,14 +10183,16 @@ components:
       - installation_platform
       - installation_launch
       - installation_limit
-      - invalid_gog_source
-      - invalid_gog_launch
-      - gog_launch_platform
-      - gog_missing_volume
-      - gog_invalid_volume
-      - gog_unsupported_format
-      - gog_limit
-      - gog_unavailable
+      - invalid_installer_source
+      - invalid_installer_launch
+      - installer_launch_platform
+      - installer_external_payload
+      - installer_password_protected
+      - installer_missing_volume
+      - installer_invalid_volume
+      - installer_unsupported_format
+      - installer_limit
+      - installer_unavailable
       - source_changed
       - recipe_required
       - invalid_recipe

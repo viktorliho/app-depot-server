@@ -879,8 +879,8 @@ mod tests {
             inbox_path: lock.path.clone(),
             active: Arc::new(Mutex::new(HashMap::new())),
             permits: Arc::new(Semaphore::new(1)),
-            gog_permit: Arc::new(Semaphore::new(1)),
-            gog_scratch: Arc::new(scratch.path().to_path_buf()),
+            installer_permit: Arc::new(Semaphore::new(1)),
+            installer_scratch: Arc::new(scratch.path().to_path_buf()),
         };
         let target = Target::NewApp {
             new_app_name: recipe.title.clone(),

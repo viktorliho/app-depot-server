@@ -548,7 +548,7 @@ pub(crate) async fn seed_import(
         crate::declarations::append(tx, "Release", release, &data).await?;
         return Ok(());
     }
-    let Some(source) = metadata.pointer("/appDepot/gogOfflineInstaller") else {
+    let Some(source) = metadata.pointer("/appDepot/windowsInstaller") else {
         return Ok(());
     };
     let Some(document) = data.as_object_mut() else {
@@ -592,7 +592,7 @@ pub(crate) async fn seed_import(
     {
         let revision = document_in_tx(tx, "Association", association).await?;
         Some(
-            json!({"associationId":association,"entryPointId":"gog-launch","revisionId":revision.revision_id,"destination":path}),
+            json!({"associationId":association,"entryPointId":"installer-launch","revisionId":revision.revision_id,"destination":path}),
         )
     } else {
         None
@@ -625,7 +625,7 @@ pub(crate) async fn seed_import(
         value["prerequisites"] = json!(prerequisites);
     }
     value["localization"] = localization;
-    // GOG has a broader source path contract. A generic Launch selection is optional
+    // Installer import has a broader source path contract. A generic Launch selection is optional
     // when the recovered path is beyond the installation contract's limits.
     if parse(&value).is_err() {
         value["launch"] = Value::Null;

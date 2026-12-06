@@ -48,8 +48,8 @@ mod extractor_sandbox {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 }
-mod gog;
 mod import_source;
+mod installer;
 mod recipes;
 mod server_import;
 mod store;
@@ -289,7 +289,9 @@ async fn server_main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let import_sources = import_source::load_roots(&lock.path)?;
             let import_roots = Arc::new(import_sources.roots);
-            let gog_scratch = Arc::new(import_source::reset_scratch(lock.path.join("gog-work"))?);
+            // Reuse the on-disk scratch path so startup also cleans interrupted earlier imports.
+            let installer_scratch =
+                Arc::new(import_source::reset_scratch(lock.path.join("gog-work"))?);
             let active_imports = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
             let download_state = download::DownloadState {
                 auth: auth_state.clone(),
@@ -314,8 +316,8 @@ async fn server_main() -> Result<(), Box<dyn std::error::Error>> {
                 inbox_path: import_sources.inbox_path,
                 active: active_imports.clone(),
                 permits: Arc::new(tokio::sync::Semaphore::new(2)),
-                gog_permit: Arc::new(tokio::sync::Semaphore::new(1)),
-                gog_scratch,
+                installer_permit: Arc::new(tokio::sync::Semaphore::new(1)),
+                installer_scratch,
             };
             let providers = enrichment::Providers::new(artwork::ArtworkState {
                 auth: auth_state.clone(),

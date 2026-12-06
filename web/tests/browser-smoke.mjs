@@ -179,21 +179,24 @@ async function verifyVisualRecipe(page, base, preview, treeAssociationId) {
 
 }
 
-async function verifyGogImporter(page, base, inbox, fixtures, preview) {
-  await cp(join(fixtures, 'multi'), join(inbox, 'synthetic-gog'), { recursive: true })
+async function verifyInstallerImporter(page, base, inbox, fixtures, preview) {
+  await cp(join(fixtures, 'multi'), join(inbox, 'synthetic-inno'), { recursive: true })
   await page.goto(`${base}artifacts/new-app`, { waitUntil: 'domcontentloaded' })
   await page.getByLabel('Source').selectOption('server')
-  await page.getByLabel('Artifact type').selectOption('GogOfflineInstaller')
-  await page.getByRole('button', { name: 'synthetic-gog', exact: true }).click()
+  const types = page.getByLabel('Artifact type')
+  if (await types.getByRole('option', { name: /installer/i }).count() !== 1) throw new Error('Expected one installer mode')
+  await types.selectOption({ label: 'Windows Installer (Inno Setup)' })
+  await page.getByText(/Only compatible Inno Setup installers are currently supported/).waitFor()
+  await page.getByRole('button', { name: 'synthetic-inno', exact: true }).click()
   await page.getByRole('button', { name: 'Select this directory' }).click()
   await page.getByRole('button', { name: 'Analyze installer' }).click()
   const review = page.getByRole('group', { name: 'Installer review' })
   await review.waitFor({ timeout: 20000 })
   await review.getByText('Installer evidence and source volumes').click()
   await review.getByText('InnoSetup 5.5.7', { exact: false }).waitFor()
-  await review.getByLabel('Game version (optional)').fill('fixture-v1')
+  await review.getByLabel('Application version (optional)').fill('fixture-v1')
   await page.getByLabel('Confirmed application language').fill('ru-RU')
-  await page.getByLabel('App name').fill('Synthetic GOG import')
+  await page.getByLabel('App name').fill('Synthetic installer import')
   if (await page.getByRole('button', { name: 'Import and publish', exact: true }).count()) throw new Error('Installer import offered automatic publication')
   await page.getByRole('button', { name: 'Import and save Draft', exact: true }).click()
   await page.getByText('Imported into a Draft release.', { exact: true }).waitFor({ timeout: 30000 })
@@ -202,11 +205,11 @@ async function verifyGogImporter(page, base, inbox, fixtures, preview) {
   const release = new URL(page.url()).pathname.split('/').pop()
   const manifest = await page.evaluate(async id => {
     const snapshot = await fetch(`/api/v1/releases/${id}/declaration-snapshot`).then(response => response.json())
-    return snapshot.associations[0]?.declaration.data.appDepot?.gogOfflineInstaller
+    return snapshot.associations[0]?.declaration.data.appDepot?.windowsInstaller
   }, release)
   if (manifest?.payload.kind !== 'Tree' || manifest.analysis.volumes.length !== 3 ||
-      manifest.user.gameVersion !== 'fixture-v1' || manifest.installReadiness !== 'Unknown') {
-    throw new Error('GOG installation declaration is missing or inaccurate')
+      manifest.user.applicationVersion !== 'fixture-v1' || manifest.installReadiness !== 'Unknown') {
+    throw new Error('Installer source declaration is missing or inaccurate')
   }
   await page.getByRole('button', { name: 'Publish release' }).click()
   await page.getByText('Release published. Artifact composition is now immutable.').waitFor()
@@ -216,12 +219,12 @@ async function verifyGogImporter(page, base, inbox, fixtures, preview) {
     const session = await fetch('/api/v1/auth/sessions/current').then(response => response.json())
     const current = await fetch(path)
     const { data } = await current.json()
-    if (data.appDepot?.installation?.version !== 1 || data.appDepot.installation.options?.length || data.appDepot.installation.prerequisites?.length || data.appDepot.installation.localization?.language !== 'ru-RU') throw new Error('Invalid GOG installation seed')
+    if (data.appDepot?.installation?.version !== 1 || data.appDepot.installation.options?.length || data.appDepot.installation.prerequisites?.length || data.appDepot.installation.localization?.language !== 'ru-RU') throw new Error('Invalid installer configuration')
     delete data.appDepot.installation
     return (await fetch(path, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': session.csrfToken,
       'If-Match': current.headers.get('ETag') }, body: JSON.stringify({ data }) })).status
   }, release)
-  if (removed !== 200) throw new Error('Could not prepare legacy Published GOG fixture')
+  if (removed !== 200) throw new Error('Could not prepare legacy Published installer fixture')
   await page.goto(legacyRelease)
   await page.getByRole('link', { name: 'Installation', exact: true }).click()
   const install = page.getByRole('heading', { name: 'Installation Configuration' }).locator('..')
@@ -239,15 +242,15 @@ async function verifyGogImporter(page, base, inbox, fixtures, preview) {
   await install.getByText('Installation configuration saved as a new declaration revision.').waitFor()
   const savedInstallation = await page.evaluate(async id => (await fetch(`/api/v1/releases/${id}/declarations`).then(response => response.json())).data.appDepot.installation, release)
   if (savedInstallation.localization?.mode !== 'bundled' || savedInstallation.localization.languages.join(',') !== 'en-US,ru-RU' || savedInstallation.options?.length) throw new Error('Bundled localization was not saved independently from options')
-  if (createHash('sha256').update(await readFile(join(inbox, 'synthetic-gog/spanning-1b.bin'))).digest('hex') !==
+  if (createHash('sha256').update(await readFile(join(inbox, 'synthetic-inno/spanning-1b.bin'))).digest('hex') !==
       createHash('sha256').update(await readFile(join(fixtures, 'multi/spanning-1b.bin'))).digest('hex')) {
-    throw new Error('GOG import modified an Inbox volume')
+    throw new Error('installer import modified an Inbox volume')
   }
 
   await cp(join(fixtures, 'launch'), join(inbox, 'synthetic-launch'), { recursive: true })
   await page.goto(`${base}artifacts/new-app`, { waitUntil: 'domcontentloaded' })
   await page.getByLabel('Source').selectOption('server')
-  await page.getByLabel('Artifact type').selectOption('GogOfflineInstaller')
+  await page.getByLabel('Artifact type').selectOption('WindowsInstaller')
   await page.getByRole('button', { name: 'synthetic-launch', exact: true }).click()
   await page.getByRole('button', { name: 'Select this directory' }).click()
   await page.getByRole('button', { name: 'Analyze installer' }).click()
@@ -264,7 +267,7 @@ async function verifyGogImporter(page, base, inbox, fixtures, preview) {
   await review.getByLabel('Working directory path').fill(executable.includes('/') ? 'app/docs' : 'docs')
   await review.getByRole('button', { name: 'Add launch argument' }).click()
   await review.getByLabel('Launch argument 1').fill('--windowed mode')
-  await page.getByLabel('App name').fill('Synthetic GOG launch')
+  await page.getByLabel('App name').fill('Synthetic Inno launch')
   await page.getByRole('button', { name: 'Import and save Draft', exact: true }).click()
   await page.getByText('Imported into a Draft release.', { exact: true }).waitFor({ timeout: 30000 })
   await page.getByRole('link', { name: 'Open release', exact: true }).click()
@@ -284,6 +287,8 @@ async function verifyGogImporter(page, base, inbox, fixtures, preview) {
     const session = await fetch('/api/v1/auth/sessions/current').then(response => response.json())
     const before = await fetch(path)
     const { data } = await before.json()
+    data.appDepot.gogOfflineInstaller = data.appDepot.windowsInstaller
+    delete data.appDepot.windowsInstaller
     delete data.appDepot.entryPoints
     data.appDepot.custom = { keep: true }
     return (await fetch(path, { method: 'PUT', headers: { 'Content-Type': 'application/json',
@@ -295,7 +300,7 @@ async function verifyGogImporter(page, base, inbox, fixtures, preview) {
   await page.getByRole('button', { name: 'Publish release' }).click()
   await page.getByText('Release published. Artifact composition is now immutable.').waitFor()
   await page.getByRole('link', { name: 'Open entry point editor' }).click()
-  await page.getByRole('button', { name: 'Create entry point from GOG candidate' }).click()
+  await page.getByRole('button', { name: 'Create entry point from installer candidate' }).click()
   const concurrentStatus = await page.evaluate(async id => {
     const path = `/api/v1/associations/${id}/declarations`
     const session = await fetch('/api/v1/auth/sessions/current').then(response => response.json())
@@ -310,7 +315,7 @@ async function verifyGogImporter(page, base, inbox, fixtures, preview) {
   await page.getByRole('button', { name: 'Save entry points' }).click()
   if ((await staleSave).status() !== 412) throw new Error('Stale entry point editor overwrote the current declaration')
   await page.getByRole('button', { name: 'Reload saved entry points' }).click()
-  await page.getByRole('button', { name: 'Create entry point from GOG candidate' }).click()
+  await page.getByRole('button', { name: 'Create entry point from installer candidate' }).click()
   await page.getByRole('button', { name: 'Save entry points' }).click()
   await page.getByText('Entry points saved as a new declaration revision.').waitFor()
   await restartLanPreview(preview)
@@ -2071,9 +2076,9 @@ try {
       return (await response.json()).items[0].artifactId
     }, httpReleaseId)
     if (httpIdentity !== serverFileIdentity) throw new Error('HTTP and Server import created different File Artifact identities for the same bytes')
-    if (process.env.GOG_TEST_FIXTURES) {
+    if (process.env.INNO_TEST_FIXTURES) {
       stage('analyzing, importing and publishing a synthetic multipart Inno installer')
-      await verifyGogImporter(page, base, inboxPath, process.env.GOG_TEST_FIXTURES, preview)
+      await verifyInstallerImporter(page, base, inboxPath, process.env.INNO_TEST_FIXTURES, preview)
     }
     stage('checking import authorization, traversal and CSRF boundaries')
     const importBoundary = await page.evaluate(async () => {

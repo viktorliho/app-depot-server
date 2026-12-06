@@ -6,7 +6,7 @@ import { ApiError, apiRequest, idempotencyKey, jsonBody, resource, type Artifact
 import { LoadingState, ProblemNotice } from './components'
 import { useAuth } from './portal'
 import { ArtifactPicker, ResolvedTreePicker } from './artifact-browser'
-import { depot, fileSize, manifest as gogManifest, record, strings, text } from './release-information'
+import { depot, fileSize, manifest as installerManifest, record, strings, text } from './release-information'
 import { useResource } from './use-resource'
 
 type Copy = { associationId: string; source?: string; destination: string; collision?: 'reject' | 'replaceFile'; platforms?: string[] }
@@ -292,8 +292,8 @@ function ConfigurationForm({ releaseId, derived, snapshot, sources, doc, etag, r
     })
     setPreview(undefined)
   }} />
-  const legacy = snapshot.associations.find(item => gogManifest(item.declaration.data) && sources.some(source => source.id === item.associationId))
-  const legacySource = gogManifest(legacy?.declaration.data)
+  const legacy = snapshot.associations.find(item => installerManifest(item.declaration.data) && sources.some(source => source.id === item.associationId))
+  const legacySource = installerManifest(legacy?.declaration.data)
   const points = snapshot.associations.flatMap(item => {
     const array = depot(item.declaration.data)?.entryPoints
     if (!Array.isArray(array)) return []
@@ -387,7 +387,7 @@ function ConfigurationForm({ releaseId, derived, snapshot, sources, doc, etag, r
       version: 1, payload: [{ associationId: legacy.associationId, destination: '', platforms: ['windows/x86_64', 'windows/aarch64'] }],
       unresolved: ['Review the recovered payload layout and prerequisites before installing.', ...strings(record(legacySource?.analysis)?.unknownActions),
         ...strings(record(legacySource?.detected)?.redistributableRoots).slice(0, 64).map(path => `Review detected redistributable: ${Array.from(path).slice(0, 200).join('')}`)],
-    })}>Use recovered GOG payload</button>}
+    })}>Use recovered installer payload</button>}
     {raw !== undefined && <div className="form-actions">
       <button type="button" className="button button-secondary" disabled={busy} onClick={() => void action('save')}>Save removal</button>
       <button type="button" className="button button-secondary" disabled={busy} onClick={() => setForm(raw as Manifest)}>Cancel removal</button>

@@ -6,7 +6,8 @@ export const record = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 export const depot = (data: unknown) => record(record(data)?.appDepot)
 export const manifest = (data: unknown) => {
-  const value = record(depot(data)?.gogOfflineInstaller)
+  const source = depot(data)
+  const value = record(source?.windowsInstaller) ?? record(source?.gogOfflineInstaller)
   return value?.version === 1 ? value : undefined
 }
 export const text = (value: unknown) => typeof value === 'string' ? value : ''
@@ -36,7 +37,7 @@ export function ReleaseLaunches({ snapshot, path, editable }: { snapshot: Declar
   </section>
 }
 
-export function GogInstallation({ snapshot, path }: { snapshot: DeclarationSnapshot; path: string }) {
+export function InstallerInformation({ snapshot, path }: { snapshot: DeclarationSnapshot; path: string }) {
   const imports = snapshot.associations.flatMap(({ associationId, declaration }) => {
     const value = manifest(declaration.data)
     return value ? [{ associationId, value, points: depot(declaration.data)?.entryPoints }] : []
@@ -45,6 +46,7 @@ export function GogInstallation({ snapshot, path }: { snapshot: DeclarationSnaps
   return <section className="panel"><h2>Installation information</h2>{imports.map(({ associationId, value, points }) => {
     const analysis = record(value.analysis)
     const user = record(value.user)
+    const applicationVersion = text(user?.applicationVersion ?? user?.gameVersion)
     const payload = record(value.payload)
     const candidate = text(user?.candidateExecutable)
     const candidates = strings(record(value.detected)?.candidateExecutables)
@@ -54,13 +56,13 @@ export function GogInstallation({ snapshot, path }: { snapshot: DeclarationSnaps
     const redistributables = strings(record(value.detected)?.redistributableRoots)
     const actions = strings(analysis?.unknownActions)
     return <div key={associationId}>
-      <h3>GOG Offline Installer</h3>
+      <h3>Windows Installer (Inno Setup)</h3>
 
       <dl className="facts">
         <div><dt>Installer product</dt><dd>{text(analysis?.productName) || 'Unknown'}</dd></div>
-        <div><dt>Recovered game payload</dt><dd>{typeof payload?.fileCount === 'number' && `${payload.fileCount.toLocaleString()} files · `}{fileSize(payload?.size)}</dd></div>
+        <div><dt>Recovered application payload</dt><dd>{typeof payload?.fileCount === 'number' && `${payload.fileCount.toLocaleString()} files · `}{fileSize(payload?.size)}</dd></div>
         {text(user?.productName) && <div><dt>Product name (user provided)</dt><dd>{text(user?.productName)}</dd></div>}
-        {text(user?.gameVersion) && <div><dt>Game version (user provided)</dt><dd>{text(user?.gameVersion)}</dd></div>}
+        {applicationVersion && <div><dt>Application version (user provided)</dt><dd>{applicationVersion}</dd></div>}
         {!candidate && candidates.length > 0 && <div><dt>Executable candidates (detected by path)</dt><dd>
           {candidates[0]}{candidates.length > 1 && ` · ${candidates.length - 1} more in the manifest`}
         </dd></div>}
@@ -73,7 +75,7 @@ export function GogInstallation({ snapshot, path }: { snapshot: DeclarationSnaps
         <div><dt>Installer format and version</dt><dd>{[text(analysis?.installerFormat), text(analysis?.installerVersion)].filter(Boolean).join(' ') || 'Unknown'}</dd></div>
         <div><dt>Extractor</dt><dd>{[text(analysis?.engine), text(analysis?.engineVersion)].filter(Boolean).join(' ') || 'Unknown'}</dd></div>
         <div><dt>Installer UI languages</dt><dd>{strings(analysis?.installerLanguages).join(', ') || 'Unknown'}</dd></div>
-        <div><dt>Language-tagged file groups</dt><dd>{groups.join(', ') || 'None reported'}<br />Complete game language support is unknown.</dd></div>
+        <div><dt>Language-tagged file groups</dt><dd>{groups.join(', ') || 'None reported'}<br />Complete application language support is unknown.</dd></div>
         <div><dt>Redistributable directories (detected by path)</dt><dd>{redistributables.length ? <ul>{redistributables.map(item => <li key={item}><code>{item}</code></li>)}</ul> : 'None detected'}<br />Prerequisite requirements and order are unknown.</dd></div>
         </dl>
         {actions.length > 0 && <ul>{actions.map(action => <li key={action}>{action}</li>)}</ul>}

@@ -21,8 +21,8 @@ type Analysis = { setup: string; productName: string; installerVersion: string; 
 type AnalysisResult = { proposal?: DiscoveryReport | null; candidates: string[]; analysis: Analysis | null; analysisId: string | null }
 type Launch = { platform: string; workingDirectory?: string; arguments: string[] }
 const windowsPlatforms = ["windows/x86_64", "windows/aarch64"]
-type ReviewHints = { productName: string; gameVersion: string; candidateExecutable: string; notes: string }
-const emptyHints: ReviewHints = { productName: '', gameVersion: '', candidateExecutable: '', notes: '' }
+type ReviewHints = { productName: string; applicationVersion: string; candidateExecutable: string; notes: string }
+const emptyHints: ReviewHints = { productName: '', applicationVersion: '', candidateExecutable: '', notes: '' }
 const enc = encodeURIComponent
 function bytes(value: number | null) {
   if (value === null) return 'Directory'
@@ -48,7 +48,7 @@ export function ServerImportPage({ target, mode, onBusyChange }: { target: Inges
   const release = useResource(`import-release:${releaseId || ''}`, signal => target === 'release'
     ? resource<Release>(`/releases/${releaseId}`, signal).then(result => result.value) : Promise.resolve(undefined))
   const targetDeclaration = useResource(`import-release-declaration:${mode + target + releaseId}`, signal =>
-    target === 'release' && mode === 'GogOfflineInstaller'
+    target === 'release' && mode === 'WindowsInstaller'
       ? apiRequest<{ data: unknown }>(`/releases/${releaseId}/declarations`, { authenticated: true, signal }).then(result => result.value)
       : Promise.resolve(undefined))
   const supported = strings(depot(targetDeclaration.value?.data)?.platforms)
@@ -62,8 +62,8 @@ export function ServerImportPage({ target, mode, onBusyChange }: { target: Inges
   const [loading, setLoading] = useState(false)
   const [browseError, setBrowseError] = useState<unknown>()
   const [selected, setSelected] = useState<{ path: string; type: Entry['entryType']; size: number | null } | null>(null)
-  const gog = mode === 'GogOfflineInstaller'
-  const directory = mode === 'BareTree' || gog
+  const installer = mode === 'WindowsInstaller'
+  const directory = mode === 'BareTree' || installer
   const [analysis, setAnalysis] = useState<AnalysisResult>()
   const [analyzing, setAnalyzing] = useState(false)
   const [setup, setSetup] = useState('')
@@ -111,12 +111,12 @@ export function ServerImportPage({ target, mode, onBusyChange }: { target: Inges
     else if (!directory) setSelected({ path: chosen, type: 'File', size: entry.size })
   }
   async function analyze() {
-    if (!selected || !gog || analyzing) return
+    if (!selected || !installer || analyzing) return
     const abort = new AbortController()
     controller.current = abort
     setAnalyzing(true); setError(undefined); setMessage(''); setProgress(null)
     try {
-      const { value } = await apiRequest<AnalysisResult>('/server-imports/gog/analysis', {
+      const { value } = await apiRequest<AnalysisResult>('/server-imports/windows-installer/analysis', {
         method: 'POST', authenticated: true, csrf: state.session!.csrfToken, signal: abort.signal,
         ...jsonBody({ rootId, path: selected.path, setup: setup || undefined }),
       })
@@ -135,11 +135,11 @@ export function ServerImportPage({ target, mode, onBusyChange }: { target: Inges
   }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!selected || !rootId || !user || !canManage || directory !== (selected.type === 'Directory') || (gog && (!analysis?.analysisId || (launch && !launchPlatforms.includes(launch.platform))))) return
-    const publish = !gog && (event.nativeEvent as SubmitEvent).submitter instanceof HTMLButtonElement &&
+    if (!selected || !rootId || !user || !canManage || directory !== (selected.type === 'Directory') || (installer && (!analysis?.analysisId || (launch && !launchPlatforms.includes(launch.platform))))) return
+    const publish = !installer && (event.nativeEvent as SubmitEvent).submitter instanceof HTMLButtonElement &&
       (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'publish'
     const request = { rootId, path: selected.path, mode, target: targetValue,
-      gogReview: gog && analysis?.analysis ? { setup: analysis.analysis.setup, analysisId: analysis.analysisId, hints, confirmedLocale: localizationMode === 'fixed' ? confirmedLocale.trim() || undefined : undefined,
+      installerReview: installer && analysis?.analysis ? { setup: analysis.analysis.setup, analysisId: analysis.analysisId, hints, confirmedLocale: localizationMode === 'fixed' ? confirmedLocale.trim() || undefined : undefined,
         confirmedBundledLocales: localizationMode === 'bundled' ? confirmedLocale.split(',').map(tag => tag.trim()) : undefined,
         disabledPrerequisites, entryPoint: hints.candidateExecutable && launch && launchPlatforms.includes(launch.platform) ? launch : undefined } : undefined }
     const fingerprint = JSON.stringify(request)
@@ -181,7 +181,7 @@ export function ServerImportPage({ target, mode, onBusyChange }: { target: Inges
             const problem = update.problem ?? update.result?.problem
             if (problem?.code === 'session_cancelled') setProgress({ ...update, phase: 'Cancelled' })
             newAttemptRequired = ['source_changed', 'hash_mismatch', 'idempotency_conflict', 'session_cancelled'].includes(problem?.code || '')
-            if (problem?.code === 'gog_launch_platform') {
+            if (problem?.code === 'installer_launch_platform') {
               keyRef.current = null
               targetDeclaration.retry()
               try { sessionStorage.removeItem('app-depot-server-import') } catch { /* Browser storage is optional. */ }
@@ -209,7 +209,7 @@ export function ServerImportPage({ target, mode, onBusyChange }: { target: Inges
       keyRef.current = null
     } catch (failure) {
       if (newAttemptRequired) {
-        if (gog && !cancellationRequested.current) setAnalysis(undefined)
+        if (installer && !cancellationRequested.current) setAnalysis(undefined)
         try { sessionStorage.removeItem('app-depot-server-import') } catch { /* Browser storage is optional. */ }
         keyRef.current = null
         setMessage('The previous attempt cannot be resumed. Stabilize the source, then start a new import.')
@@ -255,6 +255,7 @@ export function ServerImportPage({ target, mode, onBusyChange }: { target: Inges
       : !availableRoots.length ? <section className="panel"><p>No server import roots are available to your account. Ask a Server Admin to configure and permit a read-only root.</p></section>
       : <section className="panel form-panel">
         <h2>Content from server storage</h2><p>Select an approved read-only source. App Depot copies and verifies its bytes into managed storage.</p>
+        {installer && <p>Select the directory containing the installer executable (.exe) and any required data files (.bin). Only compatible Inno Setup installers are currently supported.</p>}
         <form className="form-stack" onSubmit={submit}>
           {target === 'new-app' && <label>App name<input value={name} disabled={busy} onChange={event => setName(event.target.value)} required /></label>}
           <label>Import root<select value={rootId} disabled={busy || analyzing} onChange={event => { setRootId(event.target.value); navigateDirectory('') }}>
@@ -281,7 +282,7 @@ export function ServerImportPage({ target, mode, onBusyChange }: { target: Inges
           {selected && <p role="status">Selected {selected.type.toLowerCase()}: {selected.path || '/'} · {bytes(selected.size)}</p>}
           <p className="subtle">The Server never modifies the source. Importing ZIP contents is an explicit choice. Registration creates a Draft release; publication is separate.</p>
           {rootId === 'inbox' && <p className="subtle">App Depot Inbox is a persistent landing area outside managed CAS. Place files there using the host filesystem or an operator-configured share. The import browser is read-only.</p>}
-          {gog && selected && <>
+          {installer && selected && <>
             {analysis && analysis.candidates.length > 1 && <label>Setup executable<select value={setup} disabled={busy || analyzing} onChange={event => { setSetup(event.target.value); setAnalysis({ ...analysis, analysis: null, analysisId: null }) }}>
               <option value="">Choose an executable</option>{analysis.candidates.map(candidate => <option key={candidate}>{candidate}</option>)}
             </select></label>}
@@ -303,8 +304,8 @@ export function ServerImportPage({ target, mode, onBusyChange }: { target: Inges
               {analysis.proposal && <DiscoveryReview report={analysis.proposal} disabled={disabledPrerequisites} change={setDisabledPrerequisites} />}
             </fieldset>}
           </>}
-          <div className="form-actions"><button className="button button-secondary" value="draft" disabled={busy || analyzing || !!result || !selected || (gog && (!analysis?.analysisId || (launch && !launchPlatforms.includes(launch.platform)))) || (target === 'new-app' && !name.trim())}>Import and save Draft</button>
-            {canCreate && !gog && <button className="button button-primary" value="publish" disabled={busy || !!result || !selected || (target === 'new-app' && !name.trim())}>Import and publish</button>}
+          <div className="form-actions"><button className="button button-secondary" value="draft" disabled={busy || analyzing || !!result || !selected || (installer && (!analysis?.analysisId || (launch && !launchPlatforms.includes(launch.platform)))) || (target === 'new-app' && !name.trim())}>Import and save Draft</button>
+            {canCreate && !installer && <button className="button button-primary" value="publish" disabled={busy || !!result || !selected || (target === 'new-app' && !name.trim())}>Import and publish</button>}
             {(busy || analyzing) && <button type="button" className="button button-danger" onClick={() => void cancel()}>{analyzing ? 'Cancel analysis' : 'Cancel import'}</button>}</div>
         </form>
         {progress && <section className="upload-status" aria-label="Import progress"><h2>{progress.phase === 'Receiving' ? 'Copying source bytes' : progress.phase === 'ExtractingInstaller' ? 'Extracting and verifying installer' : progress.phase === 'Importing' ? 'Extracting ZIP' : progress.phase === 'Committing' ? 'CAS registration' : progress.phase}</h2>
@@ -352,7 +353,7 @@ function InstallerReview({ report, hints, change, launch, setLaunch, platforms, 
     </details>
     <p>All recovered files will be kept together as a Tree Artifact. Installation readiness is unknown.</p>
     <label>Product name override<input value={hints.productName} maxLength={255} onChange={event => change({ ...hints, productName: event.target.value })} /></label>
-    <label>Game version (optional)<input value={hints.gameVersion} maxLength={255} onChange={event => change({ ...hints, gameVersion: event.target.value })} /></label>
+    <label>Application version (optional)<input value={hints.applicationVersion} maxLength={255} onChange={event => change({ ...hints, applicationVersion: event.target.value })} /></label>
     <label>Candidate launch file<select value={hints.candidateExecutable} onChange={event => {
       change({ ...hints, candidateExecutable: event.target.value })
       resetLaunch(!!event.target.value)
