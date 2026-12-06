@@ -4,6 +4,8 @@ Windows Installer (Inno Setup) is a Server Storage ingestion mode for supported 
 
 The extraction product is one original Tree Artifact. It retains recovered application files, language variants, redistribution packages and setup resources together. The complete tree preserves Inno Setup's extractor-mapped paths, including directories such as `app`, `commonappdata` and `tmp` when present. These mappings do not imply the installation destinations of the original Windows setup. Multiple imports into a Draft Release can create independent associations through the regular catalog model.
 
+If the installer requires an external payload such as FreeArc, or uses an unsupported installer format, install the application locally on a suitable Windows device. In **Add Artifact**, choose **Directory tree** and upload the installed application folder, or copy it to an authorized server import root and select it there. Review the resulting Draft and configure any client-side prerequisites and launch entry point before publication. A directory import captures the selected files; registry changes and other machine-local setup actions require separate review.
+
 ## Analysis and import
 
 Select a directory in the built-in Inbox or in an approved import root. The Server enumerates regular `.exe` candidates. One candidate is selected automatically. Multiple candidates require an explicit basename. The backend recognizes the executable by parsing Inno setup metadata. For the selected basename, the Server includes matching `.bin` and hyphen-suffixed `-*.bin` volumes. Standard Linux filename spelling applies. Other files in the source directory are ignored.
